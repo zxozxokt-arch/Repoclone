@@ -8,6 +8,7 @@ from aiogram.types import BotCommand
 import config
 from accounts import Accounts
 from bot_control import BotControl
+from manage import Manage
 from panel import Panel
 from storage import Storage
 from user_worker import UserWorker
@@ -36,6 +37,7 @@ async def main() -> None:
     worker = UserWorker(cfg, store, control)
     Accounts(control, worker)
     Panel(control)
+    Manage(control, worker)
     await control.bot.set_my_commands([BotCommand(command="start", description="Open dashboard")])
     await worker.start()
     tasks = [asyncio.create_task(worker.run()),

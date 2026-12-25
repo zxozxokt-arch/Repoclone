@@ -2,8 +2,7 @@
 from aiogram import F
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import (CallbackQuery, KeyboardButton, KeyboardButtonRequestChat, Message,
-                           ReplyKeyboardMarkup, ReplyKeyboardRemove)
+from aiogram.types import CallbackQuery, Message
 
 from bot_control import EDITABLE, STATUS, BotControl, job_view, kb, show
 from models import Job
@@ -33,10 +32,6 @@ class Panel:
         on_click(self.job, F.data.startswith("j:"))
         on_click(self.act, F.data.startswith("a:"))
         on_click(self.pick, F.data.startswith("p:"))
-        on_click(self.channels, F.data == "ch")
-        on_click(self.choose, F.data.startswith("ch:"))
-        on_message(self.shared, F.chat_shared)
-        on_message(self.close_picker, F.text == CANCEL)
         on_message(self.on_link, Link.url, F.text)
 
     async def queue(self, q: CallbackQuery) -> None:
@@ -112,27 +107,3 @@ class Panel:
             self.store.save(job)
         await msg.answer("✅ Link saved", reply_markup=kb([("📥 Queue", "q:0"), ("🏠 Menu", "menu")]))
 
-    async def channels(self, q: CallbackQuery) -> None:
-        await q.answer()
-        main = self.store.setting("main", self.cfg.main)
-        mega = self.store.setting("mega", self.cfg.mega)
-        await show(q, f"<b>⚙️ Channels</b>\n\n📢 Main: <code>{main}</code>\n☁️ Mega: <code>{mega}</code>",
-                   kb([("📢 Change Main", "ch:1"), ("☁️ Change Mega", "ch:2")], [("🏠 Menu", "menu")]))
-
-    async def choose(self, q: CallbackQuery) -> None:
-        """Open Telegram's native channel picker."""
-        await q.answer()
-        request = KeyboardButtonRequestChat(request_id=int(q.data[3:]), chat_is_channel=True)
-        await q.message.answer("Choose a channel", reply_markup=ReplyKeyboardMarkup(
-            keyboard=[[KeyboardButton(text="📋 Select channel", request_chat=request)],
-                      [KeyboardButton(text=CANCEL)]],
-            resize_keyboard=True, one_time_keyboard=True))
-
-    async def shared(self, msg: Message) -> None:
-        name = "main" if msg.chat_shared.request_id == 1 else "mega"
-        self.store.set_setting(name, msg.chat_shared.chat_id)
-        await msg.answer("✅ Channel saved", reply_markup=ReplyKeyboardRemove())
-        await msg.answer("Continue:", reply_markup=kb([("⚙️ Channels", "ch"), ("🏠 Menu", "menu")]))
-
-    async def close_picker(self, msg: Message) -> None:
-        await msg.answer("Cancelled", reply_markup=ReplyKeyboardRemove())

@@ -81,3 +81,19 @@ class Storage:
         """Write a runtime setting."""
         with self.db:
             self.db.execute("INSERT OR REPLACE INTO settings VALUES(?, ?)", (name, str(value)))
+
+    def get_text(self, name: str, default: str = "") -> str:
+        """Read a text setting."""
+        row = self.db.execute("SELECT value FROM settings WHERE name=?", (name,)).fetchone()
+        return row[0] if row else default
+
+    def channels(self, role: str) -> list[tuple[int, str]]:
+        """(chat_id, title) pairs for source, main or mega."""
+        return [(c, t) for c, t in json.loads(self.get_text(f"ch_{role}", "[]"))]
+
+    def add_channel(self, role: str, chat: int, title: str) -> None:
+        items = [x for x in self.channels(role) if x[0] != chat] + [(chat, title)]
+        self.set_setting(f"ch_{role}", json.dumps(items))
+
+    def remove_channel(self, role: str, chat: int) -> None:
+        self.set_setting(f"ch_{role}", json.dumps([x for x in self.channels(role) if x[0] != chat]))

@@ -1,0 +1,230 @@
+"""Button screens for channels, settings and admins."""
+import json
+
+from aiogram import F
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import (CallbackQuery, KeyboardButton, KeyboardButtonRequestChat,
+                           KeyboardButtonRequestUsers, Message, ReplyKeyboardMarkup,
+                           ReplyKeyboardRemove)
+
+from bot_control import BotControl, kb, show
+from user_worker import UserWorker
+
+ROLES = {"source": "📥 Source", "main": "📢 Main", "mega": "☁️ Mega"}
+CANCEL = "✖️ Cancel"
+BACK = [("🏠 Menu", "menu")]
+
+
+class Add(StatesGroup):
+    word = State()
+    resolver = State()
+
+
+def picker(button: KeyboardButton) -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(keyboard=[[button], [KeyboardButton(text=CANCEL)]],
+                               resize_keyboard=True, one_time_keyboard=True)
+
+
+class Manage:
+    def __init__(self, control: BotControl, worker: UserWorker) -> None:
+        """Register the screens and import channels from .env once."""
+        self.control, self.worker = control, worker
+        self.cfg, self.store = control.cfg, control.store
+        if not self.store.setting("seeded", 0):
+            for role, chat in (("source", self.cfg.source),
+                               ("main", self.store.setting("main", self.cfg.main)),
+                               ("mega", self.store.setting("mega", self.cfg.mega))):
+                if chat:
+                    self.store.add_channel(role, chat, str(chat))
+            self.store.set_setting("seeded", 1)
+        click, message = control.dp.callback_query.register, control.dp.message.register
+        click(self.channels, F.data == "ch")
+        click(self.role, F.data.startswith("role:"))
+        click(self.add, F.data.startswith("add:"))
+        click(self.remove, F.data.startswith("del:"))
+        click(self.settings, F.data == "set")
+        click(self.toggle, F.data.startswith("tog:"))
+        click(self.count, F.data.startswith("cnt:"))
+        click(self.words, F.data == "words")
+        click(self.delete_word, F.data.startswith("wdel:"))
+        click(self.ask_text, F.data.in_({"word:add", "res:set"}))
+        click(self.clear_resolver, F.data == "res:off")
+        click(self.admins, F.data == "adm")
+        click(self.add_admin, F.data == "adm:add")
+        click(self.delete_admin, F.data.startswith("adel:"))
+        message(self.chat_shared, F.chat_shared)
+        message(self.user_shared, F.users_shared)
+        message(self.close, F.text == CANCEL)
+        message(self.on_word, Add.word, F.text)
+        message(self.on_resolver, Add.resolver, F.text)
+
+    # Channels
+    async def channels(self, q: CallbackQuery) -> None:
+        await q.answer()
+        rows = [[(f"{label} ({len(self.store.channels(r))})", f"role:{r}")] for r, label in ROLES.items()]
+        await show(q, "<b>📡 Channels</b>\nChoose a group.", kb(*rows, BACK))
+
+    async def _role(self, q: CallbackQuery, role: str) -> None:
+        rows = [[(f"❌ {title[:40]}", f"del:{role}:{chat}")] for chat, title in self.store.channels(role)]
+        await show(q, f"<b>{ROLES[role]} channels</b>\nTap ❌ to remove.",
+                   kb(*rows, [("➕ Add channel", f"add:{role}")], [("◀️ Back", "ch")] + BACK))
+
+    async def role(self, q: CallbackQuery) -> None:
+        await q.answer()
+        await self._role(q, q.data.split(":")[1])
+
+    async def remove(self, q: CallbackQuery) -> None:
+        _, role, chat = q.data.split(":")
+        self.store.remove_channel(role, int(chat))
+        await q.answer("Removed")
+        await self._role(q, role)
+
+    async def add(self, q: CallbackQuery, state: FSMContext) -> None:
+        await q.answer()
+        await state.clear()
+        role = q.data.split(":")[1]
+        request = KeyboardButtonRequestChat(
+            request_id=list(ROLES).index(role) + 1, chat_is_channel=True, request_title=True)
+        await q.message.answer(f"Select a {role} channel", reply_markup=picker(
+            KeyboardButton(text="📋 Select channel", request_chat=request)))
+
+    async def chat_shared(self, msg: Message) -> None:
+        shared = msg.chat_shared
+        role, chat = list(ROLES)[shared.request_id - 1], shared.chat_id
+        others = [r for r in ROLES if (r == "source") != (role == "source")]
+        if any(chat == c for r in others for c, _ in self.store.channels(r)):
+            await msg.answer("⛔ A channel cannot be both source and destination (it would loop).",
+                             reply_markup=ReplyKeyboardRemove())
+            return
+        self.store.add_channel(role, chat, shared.title or str(chat))
+        note = ""
+        try:
+            if role == "main":
+                member = await self.control.bot.get_chat_member(chat, self.control.bot.id)
+                if member.status != "administrator":
+                    note = "\n⚠️ Make the bot an admin of this channel."
+            elif self.worker.client:
+                await self.worker.client.get_dialogs()
+                await self.worker.client.get_entity(chat)
+        except Exception:
+            note = ("\n⚠️ Make the bot an admin of this channel." if role == "main"
+                    else "\n⚠️ The user account cannot see this channel. Join it first.")
+        await msg.answer(f"✅ Channel added{note}", reply_markup=ReplyKeyboardRemove())
+        await msg.answer("Continue:", reply_markup=kb([("📡 Channels", "ch")], BACK))
+
+    # Settings
+    async def _settings(self, q: CallbackQuery) -> None:
+        approval = self.store.setting("approval", int(self.cfg.approval))
+        as_file = self.store.setting("photos_as_file", int(self.cfg.photos_as_file))
+        count = self.store.setting("photo_count", self.cfg.photo_count)
+        resolver = self.store.get_text("resolver", self.cfg.resolver_bot) or "Off"
+        await show(q, "<b>⚙️ Settings</b>", kb(
+            [(f"Approval: {'✅ On' if approval else '⬜ Off'}", f"tog:approval:{1 - approval}")],
+            [(f"Photos: {'📄 Original' if as_file else '🖼 Compressed'}", f"tog:photos_as_file:{1 - as_file}")],
+            [("➖", f"cnt:{max(count - 1, 0)}"), (f"Photos per post: {count}", f"cnt:{count}"),
+             ("➕", f"cnt:{min(count + 1, 10)}")],
+            [(f"🤖 Resolver: {resolver}", "res:set")] + ([("❌", "res:off")] if resolver != "Off" else []),
+            [("🧹 Footer words", "words"), ("👥 Admins", "adm")], BACK))
+
+    async def settings(self, q: CallbackQuery, state: FSMContext) -> None:
+        await q.answer()
+        await state.clear()
+        await self._settings(q)
+
+    async def toggle(self, q: CallbackQuery) -> None:
+        _, name, value = q.data.split(":")
+        self.store.set_setting(name, int(value))
+        await q.answer("Saved")
+        await self._settings(q)
+
+    async def count(self, q: CallbackQuery) -> None:
+        self.store.set_setting("photo_count", int(q.data.split(":")[1]))
+        await q.answer()
+        await self._settings(q)
+
+    async def ask_text(self, q: CallbackQuery, state: FSMContext) -> None:
+        await q.answer()
+        word = q.data == "word:add"
+        await state.set_state(Add.word if word else Add.resolver)
+        await show(q, "Send the word or phrase. Caption lines containing it are removed." if word
+                   else "Send the resolver bot username (only one the source owner allows).",
+                   kb([(CANCEL, "set")]))
+
+    async def on_word(self, msg: Message, state: FSMContext) -> None:
+        words = json.loads(self.store.get_text("footer", "[]"))
+        self.store.set_setting("footer", json.dumps(words + [msg.text.strip()[:60]]))
+        await state.clear()
+        await msg.answer("✅ Added", reply_markup=kb([("🧹 Footer words", "words")], BACK))
+
+    async def on_resolver(self, msg: Message, state: FSMContext) -> None:
+        self.store.set_setting("resolver", msg.text.strip())
+        await state.clear()
+        await msg.answer("✅ Saved", reply_markup=kb([("⚙️ Settings", "set")], BACK))
+
+    async def clear_resolver(self, q: CallbackQuery) -> None:
+        self.store.set_setting("resolver", "")
+        await q.answer("Resolver off")
+        await self._settings(q)
+
+    async def _words(self, q: CallbackQuery) -> None:
+        words = json.loads(self.store.get_text("footer", "[]"))
+        rows = [[(f"❌ {w[:40]}", f"wdel:{i}")] for i, w in enumerate(words)]
+        await show(q, "<b>🧹 Footer words</b>\nDefaults from .env also apply.",
+                   kb(*rows, [("➕ Add", "word:add")], [("◀️ Back", "set")] + BACK))
+
+    async def words(self, q: CallbackQuery) -> None:
+        await q.answer()
+        await self._words(q)
+
+    async def delete_word(self, q: CallbackQuery) -> None:
+        words = json.loads(self.store.get_text("footer", "[]"))
+        index = int(q.data.split(":")[1])
+        if index < len(words):
+            words.pop(index)
+            self.store.set_setting("footer", json.dumps(words))
+        await q.answer("Removed")
+        await self._words(q)
+
+    # Admins (only owners listed in ADMIN_ID may change them)
+    async def _admins(self, q: CallbackQuery) -> None:
+        rows = [[(f"❌ {a}", f"adel:{a}")] for a in json.loads(self.store.get_text("admins", "[]"))]
+        owners = ", ".join(str(a) for a in self.cfg.admin_ids)
+        await show(q, f"<b>👥 Admins</b>\nOwners: <code>{owners}</code>",
+                   kb(*rows, [("➕ Add admin", "adm:add")], [("◀️ Back", "set")] + BACK))
+
+    async def admins(self, q: CallbackQuery) -> None:
+        if q.from_user.id not in self.cfg.admin_ids:
+            await q.answer("Owners only", show_alert=True)
+            return
+        await q.answer()
+        await self._admins(q)
+
+    async def add_admin(self, q: CallbackQuery) -> None:
+        if q.from_user.id not in self.cfg.admin_ids:
+            await q.answer("Owners only", show_alert=True)
+            return
+        await q.answer()
+        request = KeyboardButtonRequestUsers(request_id=9, max_quantity=1, user_is_bot=False)
+        await q.message.answer("Select the new admin. They must send /start to the bot.",
+                               reply_markup=picker(KeyboardButton(text="👤 Select user", request_users=request)))
+
+    async def user_shared(self, msg: Message) -> None:
+        if msg.from_user.id not in self.cfg.admin_ids:
+            return
+        admins = json.loads(self.store.get_text("admins", "[]"))
+        new = msg.users_shared.users[0].user_id
+        self.store.set_setting("admins", json.dumps(sorted(set(admins) | {new})))
+        await msg.answer("✅ Admin added", reply_markup=ReplyKeyboardRemove())
+
+    async def delete_admin(self, q: CallbackQuery) -> None:
+        if q.from_user.id not in self.cfg.admin_ids:
+            await q.answer("Owners only", show_alert=True)
+            return
+        admins = json.loads(self.store.get_text("admins", "[]"))
+        self.store.set_setting("admins", json.dumps([a for a in admins if a != int(q.data[5:])]))
+        await q.answer("Removed")
+        await self._admins(q)
+
+    async def close(self, msg: Message) -> None:
+        await msg.answer("Cancelled", reply_markup=ReplyKeyboardRemove())

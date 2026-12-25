@@ -1,5 +1,6 @@
 """aiogram control plane: shared UI helpers, alerts, approval cards, Main channel posts."""
 import html
+import json
 import logging
 
 from aiogram import Bot, Dispatcher, F
@@ -66,34 +67,50 @@ class BotControl:
         """Set up the bot and restrict it to the admin's private chat."""
         self.cfg, self.store = cfg, store
         self.bot, self.dp = Bot(cfg.bot_token), Dispatcher()
-        self.dp.message.filter(F.from_user.id == cfg.admin_id, F.chat.type == "private")
-        self.dp.callback_query.filter(F.from_user.id == cfg.admin_id)
+        self.dp.message.filter(lambda m: m.from_user.id in self.admins(), F.chat.type == "private")
+        self.dp.callback_query.filter(lambda q: q.from_user.id in self.admins())
+
+    def admins(self) -> set[int]:
+        """Owners from .env plus admins added in the bot."""
+        return set(self.cfg.admin_ids) | set(json.loads(self.store.get_text("admins", "[]")))
 
     async def notify(self, text: str) -> None:
-        """Send an admin alert with a menu button."""
-        try:
-            await self.bot.send_message(self.cfg.admin_id, text[:4000],
-                                        reply_markup=kb([("📥 Queue", "q:0"), ("🏠 Menu", "menu")]))
-        except Exception:
-            log.exception("Alert not delivered")
+        """Alert every admin."""
+        for admin in self.admins():
+            try:
+                await self.bot.send_message(admin, text[:4000], reply_markup=kb(
+                    [("📥 Queue", "q:0"), ("🏠 Menu", "menu")]))
+            except Exception:
+                log.exception("Alert not delivered")
 
-    async def send_card(self, job: Job) -> None:
-        """DM numbered previews followed by the approval screen."""
+    async def _card(self, admin: int, job: Job) -> None:
         photos = job.photos[:10]
         if len(photos) == 1:
-            await self.bot.send_photo(self.cfg.admin_id, FSInputFile(photos[0]), caption="1")
+            await self.bot.send_photo(admin, FSInputFile(photos[0]), caption="1")
         elif photos:
-            await self.bot.send_media_group(self.cfg.admin_id, [
+            await self.bot.send_media_group(admin, [
                 InputMediaPhoto(media=FSInputFile(p), caption=str(i))
                 for i, p in enumerate(photos, 1)])
         text, markup = job_view(job, "awaiting_approval")
-        await self.bot.send_message(self.cfg.admin_id, text, reply_markup=markup,
+        await self.bot.send_message(admin, text, reply_markup=markup,
                                     parse_mode="HTML", link_preview_options=NO_PREVIEW)
 
-    async def publish_main(self, job: Job, text: str) -> None:
+    async def send_card(self, job: Job) -> None:
+        """Send the approval screen to all admins; at least one must receive it."""
+        delivered, error = 0, None
+        for admin in self.admins():
+            try:
+                await self._card(admin, job)
+                delivered += 1
+            except Exception as e:
+                error = e
+                log.warning("Card not delivered to an admin: %s", e)
+        if not delivered and error:
+            raise error
+
+    async def publish_main(self, job: Job, text: str, target: int) -> None:
         """Lightweight Main channel post: caption plus post_<n>.txt."""
         n = job.post_number
         caption = f"Post {n}\nPreview: {job.preview_url or 'Pending'}\nLink: {job.resolved_url}"
         await self.bot.send_document(
-            self.store.setting("main", self.cfg.main),
-            BufferedInputFile(text.encode(), f"post_{n}.txt"), caption=caption[:1024])
+            target, BufferedInputFile(text.encode(), f"post_{n}.txt"), caption=caption[:1024])
