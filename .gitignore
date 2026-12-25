@@ -1,0 +1,7 @@
+.env
+data/
+.venv/
+*.session
+*.db
+__pycache__/
+*.zip

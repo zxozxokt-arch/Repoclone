@@ -1,0 +1,5 @@
+telethon
+aiogram>=3
+aiohttp
+python-dotenv
+cryptg

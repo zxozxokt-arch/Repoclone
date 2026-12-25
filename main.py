@@ -1,0 +1,47 @@
+"""Entry point: run the user worker and the control bot together."""
+import asyncio
+import json
+import logging
+
+import config
+from bot_control import BotControl
+from storage import Storage
+from user_worker import UserWorker
+
+
+class JsonFormatter(logging.Formatter):
+    """One JSON object per log line."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        entry = {"time": self.formatTime(record), "level": record.levelname,
+                 "logger": record.name, "message": record.getMessage()}
+        if record.exc_info:
+            entry["error"] = self.formatException(record.exc_info)
+        return json.dumps(entry)
+
+
+async def main() -> None:
+    """Start all services."""
+    handler = logging.StreamHandler()
+    handler.setFormatter(JsonFormatter())
+    logging.basicConfig(level=logging.INFO, handlers=[handler])
+    cfg = config.load()
+    cfg.data_dir.mkdir(parents=True, exist_ok=True)
+    store = Storage(cfg.data_dir / "queue.db")
+    control = BotControl(cfg, store)
+    worker = UserWorker(cfg, store, control)
+    await worker.start()
+    tasks = [asyncio.create_task(worker.run()),
+             asyncio.create_task(control.dp.start_polling(control.bot)),
+             asyncio.create_task(worker.client.run_until_disconnected())]
+    done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    for task in pending:
+        task.cancel()
+    await asyncio.gather(*pending, return_exceptions=True)
+    await worker.client.disconnect()
+    for task in done:
+        task.result()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
