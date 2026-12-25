@@ -34,16 +34,35 @@ class UserWorker:
     def __init__(self, cfg: Settings, store: Storage, control: BotControl) -> None:
         """Set up dependencies."""
         self.cfg, self.store, self.control = cfg, store, control
-        self.client = TelegramClient(StringSession(cfg.session), cfg.api_id, cfg.api_hash)
+        self.client: TelegramClient | None = None
+        self.session_file = cfg.data_dir / "session.txt"
 
     async def start(self) -> None:
-        """Connect and subscribe to the source channel."""
-        await self.client.connect()
-        if not await self.client.is_user_authorized():
-            raise SystemExit("SESSION_STRING is not authorized")
-        await self.client.get_dialogs()  # fills the entity cache for numeric IDs
-        self.client.add_event_handler(self._on_message, events.NewMessage(chats=self.cfg.source))
-        self.client.add_event_handler(self._on_album, events.Album(chats=self.cfg.source))
+        """Connect with a saved session, or ask the admin to log in."""
+        session = (self.session_file.read_text().strip()
+                   if self.session_file.exists() else self.cfg.session)
+        if session:
+            client = TelegramClient(StringSession(session), self.cfg.api_id, self.cfg.api_hash)
+            await client.connect()
+            if await client.is_user_authorized():
+                await self.attach(client)
+                return
+            await client.disconnect()
+        await self.control.notify("User account is not connected. Open the menu and log in")
+
+    async def attach(self, client: TelegramClient) -> None:
+        """Replace the current client and subscribe to the source channel."""
+        await self.stop()
+        await client.get_dialogs()  # fills the entity cache for numeric IDs
+        client.add_event_handler(self._on_message, events.NewMessage(chats=self.cfg.source))
+        client.add_event_handler(self._on_album, events.Album(chats=self.cfg.source))
+        self.client = client
+
+    async def stop(self) -> None:
+        """Disconnect the user client, if any."""
+        if self.client:
+            await self.client.disconnect()
+            self.client = None
 
     async def _on_message(self, event: events.NewMessage.Event) -> None:
         """Handle a single post."""
@@ -69,7 +88,8 @@ class UserWorker:
     async def run(self) -> None:
         """Process one job at a time with bounded retries."""
         while True:
-            job = self.store.next_due()
+            ready = self.client and self.client.is_connected()
+            job = self.store.next_due() if ready else None
             if not job:
                 await asyncio.sleep(3)
                 continue
@@ -113,14 +133,14 @@ class UserWorker:
             found = await resolve_via_bot(self.client, self.cfg.resolver_bot, job.resolved_url,
                                           self.cfg.resolver_timeout)
             if not found:
-                raise NeedsInput(f"resolver gave no Mega link. Send /link {job.post_number} <url>")
+                raise NeedsInput(f"resolver gave no Mega link. Tap Set link")
             job.resolved_url, job.is_mega_link = found, True
         if job.resolved_url and self.store.url_seen(job.resolved_url, job.post_number):
             job.status = "skipped"
             await self.control.notify(f"Post {job.post_number} skipped: duplicate link")
             return
         if not job.resolved_url:
-            raise NeedsInput(f"no link. Send /link {job.post_number} <url>")
+            raise NeedsInput(f"no link. Open the post and tap Set link")
         if not job.selected:
             job.selected = list(range(1, min(self.cfg.photo_count, len(job.photos)) + 1))
         if self.cfg.approval and not job.approved:

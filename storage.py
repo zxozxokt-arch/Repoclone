@@ -44,6 +44,13 @@ class Storage:
             "AND json_extract(data,'$.next_try') <= ? ORDER BY id LIMIT 1", (time.time(),)).fetchone()
         return Job(**json.loads(row[0])) if row else None
 
+    def open_jobs(self, limit: int, offset: int) -> list[Job]:
+        """Posts that are waiting for the admin."""
+        rows = self.db.execute(
+            "SELECT data FROM jobs WHERE json_extract(data,'$.status') IN "
+            "('awaiting_approval','pending','failed') ORDER BY id LIMIT ? OFFSET ?", (limit, offset))
+        return [Job(**json.loads(r[0])) for r in rows]
+
     def url_seen(self, url: str, before: int) -> bool:
         """True if an earlier job used this link."""
         return self.db.execute(

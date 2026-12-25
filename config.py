@@ -32,7 +32,7 @@ def load() -> Settings:
     env = os.environ
     return Settings(
         api_id=int(env["API_ID"]), api_hash=env["API_HASH"],
-        session=env["SESSION_STRING"], bot_token=env["BOT_TOKEN"],
+        session=env.get("SESSION_STRING", ""), bot_token=env["BOT_TOKEN"],
         admin_id=int(env["ADMIN_ID"]), source=int(env["SOURCE_CHANNEL"]),
         main=int(env["MAIN_CHANNEL"]), mega=int(env["MEGA_CHANNEL"]),
         approval=env.get("APPROVAL", "true").lower() == "true",

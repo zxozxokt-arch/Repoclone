@@ -3,8 +3,12 @@ import asyncio
 import json
 import logging
 
+from aiogram.types import BotCommand
+
 import config
+from accounts import Accounts
 from bot_control import BotControl
+from panel import Panel
 from storage import Storage
 from user_worker import UserWorker
 
@@ -30,15 +34,17 @@ async def main() -> None:
     store = Storage(cfg.data_dir / "queue.db")
     control = BotControl(cfg, store)
     worker = UserWorker(cfg, store, control)
+    Accounts(control, worker)
+    Panel(control)
+    await control.bot.set_my_commands([BotCommand(command="start", description="Open dashboard")])
     await worker.start()
     tasks = [asyncio.create_task(worker.run()),
-             asyncio.create_task(control.dp.start_polling(control.bot)),
-             asyncio.create_task(worker.client.run_until_disconnected())]
+             asyncio.create_task(control.dp.start_polling(control.bot))]
     done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     for task in pending:
         task.cancel()
     await asyncio.gather(*pending, return_exceptions=True)
-    await worker.client.disconnect()
+    await worker.stop()
     for task in done:
         task.result()
 
