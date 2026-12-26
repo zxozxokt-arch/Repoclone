@@ -98,3 +98,19 @@ class Storage:
 
     def remove_channel(self, role: str, chat: int) -> None:
         self.set_setting(f"ch_{role}", json.dumps([x for x in self.channels(role) if x[0] != chat]))
+
+    def last_number(self) -> int:
+        """Last public post number that was used."""
+        value = self.get_text("last_number")
+        if value:
+            return int(value)
+        row = self.db.execute("SELECT MAX(id) FROM jobs WHERE json_extract(data,'$.status')='published'")
+        return row.fetchone()[0] or 0
+
+    def resolvers(self, default: str) -> list[str]:
+        """Bypass targets, each "target [command]"."""
+        raw = self.get_text("resolvers")
+        if raw:
+            return json.loads(raw)
+        old = self.get_text("resolver", default)
+        return [old] if old else []

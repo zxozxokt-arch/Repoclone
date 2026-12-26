@@ -128,6 +128,7 @@ class UserWorker:
                 job.next_try = time.time() + min(3600, 30 * 2 ** job.attempts)
                 if job.attempts >= self.cfg.max_attempts:
                     job.status = "failed"
+                    job.discard_files(self.cfg.data_dir)
                     await self.control.notify(f"Post {job.post_number} failed: {job.error}")
             self.store.save(job)
 
@@ -148,15 +149,31 @@ class UserWorker:
             if mega and not job.resolved_url:
                 job.resolved_url, job.is_mega_link = mega, True
             job.done.append("preview")
-        resolver = self.store.get_text("resolver", self.cfg.resolver_bot)
-        if job.resolved_url and not job.is_mega_link and resolver:
-            found = await resolve_via_bot(self.client, resolver, job.resolved_url,
-                                          self.cfg.resolver_timeout)
+        resolvers = self.store.resolvers(self.cfg.resolver_bot)
+        if job.resolved_url and not job.is_mega_link and resolvers:
+            found, errors = None, 0
+            for entry in resolvers:  # try each target until one gives a Mega link
+                try:
+                    found = await resolve_via_bot(self.client, entry, job.resolved_url,
+                                                  self.cfg.resolver_timeout)
+                except FloodWaitError:
+                    raise
+                except Exception as e:
+                    errors += 1
+                    log.warning("Bypass target %s failed: %s", entry, e)
+                if found:
+                    break
             if not found:
-                raise NeedsInput(f"resolver gave no Mega link. Tap Set link")
+                if errors == len(resolvers):
+                    raise RuntimeError("no bypass target is reachable")
+                job.status, job.error = "skipped", "link not bypassed"
+                job.discard_files(self.cfg.data_dir)
+                await self.control.notify(f"Queue #{job.post_number} skipped: link not bypassed")
+                return
             job.resolved_url, job.is_mega_link = found, True
         if job.resolved_url and self.store.url_seen(job.resolved_url, job.post_number):
             job.status = "skipped"
+            job.discard_files(self.cfg.data_dir)
             await self.control.notify(f"Post {job.post_number} skipped: duplicate link")
             return
         if not job.resolved_url:
@@ -169,9 +186,12 @@ class UserWorker:
         else:
             job.approved, job.status = True, "approved"
 
-    def _mark(self, job: Job, part: str) -> None:
-        """Record a sent part."""
+    def _mark(self, job: Job, part: str, number: int) -> None:
+        """Record a sent part; the post number is used up once something is sent."""
         job.done.append(part)
+        if not job.number:
+            job.number = number
+            self.store.set_setting("last_number", number)
         self.store.save(job)
 
     async def _publish(self, job: Job) -> None:
@@ -183,17 +203,18 @@ class UserWorker:
         folder = self.cfg.data_dir / str(job.post_number)
         folder.mkdir(parents=True, exist_ok=True)
         text = f"{job.text or 'Pending'}\n"
+        number = job.number or self.store.last_number() + 1
         if megas:
-            await self._publish_mega(job, folder, megas)
+            await self._publish_mega(job, number, folder, megas)
         for target in mains:
             if f"main:{target}" not in job.done:
-                await self.control.publish_main(job, text, target)
-                self._mark(job, f"main:{target}")
+                await self.control.publish_main(job, text, target, number)
+                self._mark(job, f"main:{target}", number)
         job.status, job.error = "published", None
         shutil.rmtree(folder, ignore_errors=True)
-        await self.control.notify(f"Post {job.post_number} published")
+        await self.control.notify(f"Queue #{job.post_number} published as Post {number}")
 
-    async def _publish_mega(self, job: Job, folder: Path, targets: list[int]) -> None:
+    async def _publish_mega(self, job: Job, number: int, folder: Path, targets: list[int]) -> None:
         """Upload photos and numbered videos to the Mega channels (no text document)."""
         files = await mega_download(job.resolved_url, folder / "mega")
         if not files:
@@ -206,11 +227,11 @@ class UserWorker:
         if not unique:
             raise NeedsInput("all videos were already published")
         total, ready = len(unique), []
-        for number, (digest, f) in enumerate(unique.items(), 1):  # convert before sending anything
+        for index, (digest, f) in enumerate(unique.items(), 1):  # convert before sending anything
             if not all(f"video:{digest}:{t}" in job.done for t in targets):
-                ready.append((number, digest, *await ensure_streamable(f)))
+                ready.append((index, digest, *await ensure_streamable(f)))
 
-        head = f"<b>Post {job.post_number}</b>"
+        head = f"<b>Post {number}</b>"
         full = f"{head}\n{html.escape(job.text[:900])}\n\nTotal files: {total}"
         photos = job.selected_photos()
         as_file = bool(self.store.setting("photos_as_file", int(self.cfg.photos_as_file)))
@@ -218,12 +239,12 @@ class UserWorker:
             if photos and f"photos:{target}" not in job.done:  # first item carries the caption
                 await self.client.send_file(target, photos, caption=full, parse_mode="html",
                                             force_document=as_file)
-                self._mark(job, f"photos:{target}")
-            for number, digest, path, info, thumb in ready:
+                self._mark(job, f"photos:{target}", number)
+            for index, digest, path, info, thumb in ready:
                 if f"video:{digest}:{target}" in job.done:
                     continue
-                count = f"File number :- {number}/{total}"
-                caption = f"{full}\n{count}" if number == 1 and not photos else f"{head}\n{count}"
+                count = f"File number :- {index}/{total}"
+                caption = f"{full}\n{count}" if index == 1 and not photos else f"{head}\n{count}"
                 await self.client.send_file(
                     target, str(path), caption=caption, parse_mode="html", thumb=str(thumb),
                     force_document=False, supports_streaming=True,
@@ -231,4 +252,4 @@ class UserWorker:
                         duration=round(info.duration), w=info.width, h=info.height,
                         supports_streaming=True)])
                 self.store.add_hash(digest, job.post_number)
-                self._mark(job, f"video:{digest}:{target}")
+                self._mark(job, f"video:{digest}:{target}", number)

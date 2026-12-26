@@ -40,7 +40,7 @@ async def show(query: CallbackQuery, text: str, markup: InlineKeyboardMarkup) ->
 def job_view(job: Job, status: str | None = None) -> tuple[str, InlineKeyboardMarkup]:
     """Post detail screen with the actions allowed in its status."""
     status, n = status or job.status, job.post_number
-    text = (f"<b>📦 Post {n}</b>\n{STATUS[status]}\n\n"
+    text = (f"<b>📦 Queue #{n}</b>\n{STATUS[status]}\n\n"
             f"🔎 Preview: {html.escape(job.preview_url or 'Pending')}\n"
             f"🔗 Link: {html.escape(job.resolved_url or 'Pending')}\n"
             f"🖼 Photos: {len(job.selected)} of {len(job.photos)} selected\n\n"
@@ -112,9 +112,8 @@ class BotControl:
         if not delivered and error:
             raise error
 
-    async def publish_main(self, job: Job, text: str, target: int) -> None:
+    async def publish_main(self, job: Job, text: str, target: int, n: int) -> None:
         """Lightweight Main channel post: caption plus post_<n>.txt."""
-        n = job.post_number
         caption = f"Post {n}\nPreview: {job.preview_url or 'Pending'}\nLink: {job.resolved_url}"
         await self.bot.send_document(
             target, BufferedInputFile(text.encode(), f"post_{n}.txt"), caption=caption[:1024])

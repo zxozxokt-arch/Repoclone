@@ -2,24 +2,141 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "additionalProperties": false,
-  "required": ["source_chat","source_msg_ids","text","preview_url","resolved_url","is_mega_link","post_number","photos","selected","done","route","status","approved","attempts","next_try","error"],
+  "required": [
+    "source_chat",
+    "source_msg_ids",
+    "text",
+    "preview_url",
+    "resolved_url",
+    "is_mega_link",
+    "post_number",
+    "photos",
+    "selected",
+    "done",
+    "route",
+    "status",
+    "approved",
+    "attempts",
+    "next_try",
+    "error",
+    "number"
+  ],
   "properties": {
-    "source_chat": {"type": "integer"},
-    "source_msg_ids": {"type": "array", "items": {"type": "integer"}, "minItems": 1},
-    "text": {"type": "string"},
-    "preview_url": {"type": ["string","null"]},
-    "resolved_url": {"type": ["string","null"]},
-    "is_mega_link": {"type": "boolean"},
-    "post_number": {"type": "integer", "minimum": 1},
-    "photos": {"type": "array", "items": {"type": "string"}},
-    "selected": {"type": "array", "items": {"type": "integer", "minimum": 1}},
-    "done": {"type": "array", "items": {"type": "string"}},
-    "route": {"enum": ["all","mega"]},
-    "status": {"enum": ["new","awaiting_approval","approved","published","skipped","pending","failed"]},
-    "approved": {"type": "boolean"},
-    "attempts": {"type": "integer", "minimum": 0},
-    "next_try": {"type": "number"},
-    "error": {"type": ["string","null"]}
+    "source_chat": {
+      "type": "integer"
+    },
+    "source_msg_ids": {
+      "type": "array",
+      "items": {
+        "type": "integer"
+      },
+      "minItems": 1
+    },
+    "text": {
+      "type": "string"
+    },
+    "preview_url": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "resolved_url": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "is_mega_link": {
+      "type": "boolean"
+    },
+    "post_number": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "photos": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "selected": {
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "minimum": 1
+      }
+    },
+    "done": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "route": {
+      "enum": [
+        "all",
+        "mega"
+      ]
+    },
+    "status": {
+      "enum": [
+        "new",
+        "awaiting_approval",
+        "approved",
+        "published",
+        "skipped",
+        "pending",
+        "failed"
+      ]
+    },
+    "approved": {
+      "type": "boolean"
+    },
+    "attempts": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "next_try": {
+      "type": "number"
+    },
+    "error": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "number": {
+      "type": "integer",
+      "minimum": 0
+    }
   },
-  "examples": [{"source_chat": -1001234567890, "source_msg_ids": [101,102], "text": "Green screen pack 01", "preview_url": "https://justpaste.it/example", "resolved_url": "https://mega.nz/folder/EXAMPLE#KEY", "is_mega_link": true, "post_number": 1, "photos": ["data/1/photo_101.jpg"], "selected": [1], "done": [], "route": "all", "status": "awaiting_approval", "approved": false, "attempts": 0, "next_try": 0, "error": null}]
+  "examples": [
+    {
+      "source_chat": -1001234567890,
+      "source_msg_ids": [
+        101,
+        102
+      ],
+      "text": "Green screen pack 01",
+      "preview_url": "https://justpaste.it/example",
+      "resolved_url": "https://mega.nz/folder/EXAMPLE#KEY",
+      "is_mega_link": true,
+      "post_number": 1,
+      "photos": [
+        "data/1/photo_101.jpg"
+      ],
+      "selected": [
+        1
+      ],
+      "done": [],
+      "route": "all",
+      "status": "awaiting_approval",
+      "approved": false,
+      "attempts": 0,
+      "next_try": 0,
+      "error": null,
+      "number": 0
+    }
+  ]
 }

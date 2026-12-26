@@ -38,7 +38,7 @@ class Panel:
         await q.answer()
         page = int(q.data.split(":")[1])
         jobs = self.store.open_jobs(9, page * 8)
-        rows = [[(f"{STATUS[j.status].split()[0]} Post {j.post_number} · "
+        rows = [[(f"{STATUS[j.status].split()[0]} #{j.post_number} · "
                   f"{(j.text.splitlines() or ['No text'])[0][:30]}", f"j:{j.post_number}")]
                 for j in jobs[:8]]
         nav = ([("◀️ Previous", f"q:{page - 1}")] if page else []) + (
@@ -79,6 +79,7 @@ class Panel:
             job.retry()
         elif verb == "skip":
             job.status = "skipped"
+            job.discard_files(self.cfg.data_dir)
         self.store.save(job)
         await q.answer("Done")
         await show(q, *job_view(job))

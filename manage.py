@@ -20,6 +20,7 @@ class Add(StatesGroup):
     word = State()
     resolver = State()
     count = State()
+    number = State()
 
 
 def picker(button: KeyboardButton) -> ReplyKeyboardMarkup:
@@ -54,8 +55,10 @@ class Manage:
         click(self.count, F.data.startswith("cnt:"))
         click(self.words, F.data == "words")
         click(self.delete_word, F.data.startswith("wdel:"))
-        click(self.ask_text, F.data.in_({"word:add", "res:set"}))
-        click(self.clear_resolver, F.data == "res:off")
+        click(self.ask_text, F.data.in_({"word:add", "res:set", "num:set"}))
+        click(self.resolvers, F.data == "res")
+        click(self.delete_resolver, F.data.startswith("rdel:"))
+        message(self.on_number, Add.number, F.text)
         click(self.admins, F.data == "adm")
         click(self.add_admin, F.data == "adm:add")
         click(self.delete_admin, F.data.startswith("adel:"))
@@ -178,13 +181,14 @@ class Manage:
         approval = self.store.setting("approval", int(self.cfg.approval))
         as_file = self.store.setting("photos_as_file", int(self.cfg.photos_as_file))
         count = self.store.setting("photo_count", self.cfg.photo_count)
-        resolver = self.store.get_text("resolver", self.cfg.resolver_bot) or "Off"
+        targets = len(self.store.resolvers(self.cfg.resolver_bot))
         await show(q, "<b>⚙️ Settings</b>", kb(
             [(f"Approval: {'✅ On' if approval else '⬜ Off'}", f"tog:approval:{1 - approval}")],
             [(f"Photos: {'📄 Original' if as_file else '🖼 Compressed'}", f"tog:photos_as_file:{1 - as_file}")],
             [(f"🖼 Photos per post: {count}", f"cnt:{count}")],
             [("➖ Less", f"cnt:{max(count - 1, 0)}"), ("➕ More", f"cnt:{min(count + 1, 10)}")],
-            [(f"🤖 Resolver: {resolver}", "res:set")] + ([("❌", "res:off")] if resolver != "Off" else []),
+            [(f"🤖 Bypass targets: {targets}", "res")],
+            [(f"🔢 Next post number: {self.store.last_number() + 1}", "num:set")],
             [("🧹 Footer words", "words"), ("👥 Admins", "adm")], BACK))
 
     async def settings(self, q: CallbackQuery, state: FSMContext) -> None:
@@ -205,11 +209,14 @@ class Manage:
 
     async def ask_text(self, q: CallbackQuery, state: FSMContext) -> None:
         await q.answer()
-        word = q.data == "word:add"
-        await state.set_state(Add.word if word else Add.resolver)
-        await show(q, "Send the word or phrase. Caption lines containing it are removed." if word
-                   else "Send the resolver bot username (only one the source owner allows).",
-                   kb([(CANCEL, "set")]))
+        target, prompt, back = {
+            "word:add": (Add.word, "Send the word or phrase. Caption lines containing it are removed.", "set"),
+            "res:set": (Add.resolver, "Send @bot, @group or a chat ID. If it needs a command, "
+                                      "add it after a space: @group /bypass", "res"),
+            "num:set": (Add.number, "Send the number for the next published post.", "set"),
+        }[q.data]
+        await state.set_state(target)
+        await show(q, prompt, kb([(CANCEL, back)]))
 
     async def on_word(self, msg: Message, state: FSMContext) -> None:
         words = json.loads(self.store.get_text("footer", "[]"))
@@ -218,14 +225,39 @@ class Manage:
         await msg.answer("✅ Added", reply_markup=kb([("🧹 Footer words", "words")], BACK))
 
     async def on_resolver(self, msg: Message, state: FSMContext) -> None:
-        self.store.set_setting("resolver", msg.text.strip())
+        entry, items = msg.text.strip(), self.store.resolvers(self.cfg.resolver_bot)
+        self.store.set_setting("resolvers", json.dumps(items + [entry] * (entry not in items)))
         await state.clear()
-        await msg.answer("✅ Saved", reply_markup=kb([("⚙️ Settings", "set")], BACK))
+        await msg.answer("✅ Added. The user account must have started the bot or joined the chat.",
+                         reply_markup=kb([("🤖 Bypass targets", "res")], BACK))
 
-    async def clear_resolver(self, q: CallbackQuery) -> None:
-        self.store.set_setting("resolver", "")
-        await q.answer("Resolver off")
-        await self._settings(q)
+    async def on_number(self, msg: Message, state: FSMContext) -> None:
+        text = msg.text.strip()
+        if not (text.isdecimal() and int(text) >= 1):
+            await msg.answer("Send a number, 1 or higher.", reply_markup=kb([(CANCEL, "set")]))
+            return
+        self.store.set_setting("last_number", int(text) - 1)
+        await state.clear()
+        await msg.answer(f"✅ Next post will be {int(text)}", reply_markup=kb([("⚙️ Settings", "set")], BACK))
+
+    async def _resolvers(self, q: CallbackQuery) -> None:
+        items = self.store.resolvers(self.cfg.resolver_bot)
+        rows = [[(f"❌ {item[:40]}", f"rdel:{i}")] for i, item in enumerate(items)]
+        await show(q, "<b>🤖 Bypass targets</b>\nTried from top to bottom.",
+                   kb(*rows, [("➕ Add", "res:set")], [("◀️ Back", "set")] + BACK))
+
+    async def resolvers(self, q: CallbackQuery, state: FSMContext) -> None:
+        await q.answer()
+        await state.clear()
+        await self._resolvers(q)
+
+    async def delete_resolver(self, q: CallbackQuery) -> None:
+        items, index = self.store.resolvers(self.cfg.resolver_bot), int(q.data.split(":")[1])
+        if index < len(items):
+            items.pop(index)
+            self.store.set_setting("resolvers", json.dumps(items))
+        await q.answer("Removed")
+        await self._resolvers(q)
 
     async def _words(self, q: CallbackQuery) -> None:
         words = json.loads(self.store.get_text("footer", "[]"))

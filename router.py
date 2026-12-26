@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
 import aiohttp
-from telethon.tl.types import MessageEntityTextUrl, MessageEntityUrl
+from telethon.tl.types import Chat, MessageEntityTextUrl, MessageEntityUrl
 
 from media_probe import run
 from sanitizer import URL_RE
@@ -65,16 +65,23 @@ def classify(urls: list[str], preview_hosts: frozenset[str]) -> tuple[str | None
     return preview, next(iter(after or others), None)
 
 
-async def resolve_via_bot(client, bot: str, url: str, timeout: int) -> str | None:
-    """Send a link to the resolver bot and wait for a Mega link in its text or buttons."""
-    sent = await client.send_message(bot, url)
+async def resolve_via_bot(client, entry: str, url: str, timeout: int) -> str | None:
+    """Send a link to a bot, group or channel ("target [command]") and wait for a Mega link."""
+    target, _, command = entry.strip().partition(" ")
+    chat = await client.get_entity(int(target) if target.lstrip("-").isdigit() else target)
+    group = isinstance(chat, Chat) or getattr(chat, "megagroup", False)
+    sent = await client.send_message(chat, f"{command.strip()} {url}".strip())
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         await asyncio.sleep(3)  # polling also catches edited replies
-        replies = [m for m in await client.get_messages(bot, min_id=sent.id, limit=10) if not m.out]
-        found = message_urls(replies) + [
-            b.url for m in replies for row in (m.buttons or []) for b in row if b.url]
-        if mega := next((u for u in found if is_mega(u)), None):
+        messages = await client.get_messages(chat, min_id=sent.id - 1, limit=100)
+        if group:  # only replies to our message, or replies to those
+            ours = {sent.id}
+            for m in sorted(messages, key=lambda x: x.id):
+                if m.reply_to_msg_id in ours:
+                    ours.add(m.id)
+            messages = [m for m in messages if m.id in ours]
+        if mega := next((u for u in message_urls(messages) if is_mega(u)), None):
             return mega
     return None
 

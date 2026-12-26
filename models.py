@@ -1,5 +1,7 @@
 """Shared job model (see job.schema.json)."""
+import shutil
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any
 
 
@@ -16,7 +18,8 @@ class Job:
     preview_url: str | None = None
     resolved_url: str | None = None
     is_mega_link: bool = False
-    post_number: int = 0
+    post_number: int = 0          # internal queue ID
+    number: int = 0               # public post number, set when first published
     photos: list[str] = field(default_factory=list)
     selected: list[int] = field(default_factory=list)  # 1-based photo indices
     done: list[str] = field(default_factory=list)      # sent parts, so retries do not repost
@@ -34,6 +37,13 @@ class Job:
     def selected_photos(self) -> list[str]:
         """Paths of the chosen preview photos."""
         return [self.photos[i - 1] for i in self.selected if 0 < i <= len(self.photos)]
+
+    def discard_files(self, data_dir: Path) -> None:
+        """Delete downloads; a later retry fetches the preview again."""
+        shutil.rmtree(data_dir / str(self.post_number), ignore_errors=True)
+        self.photos, self.selected = [], []
+        if "preview" in self.done:
+            self.done.remove("preview")
 
     def retry(self) -> None:
         """Re-queue the job from the right stage."""
