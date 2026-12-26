@@ -19,6 +19,7 @@ class Storage:
     def add(self, key: str, job: Job) -> Job | None:
         """Insert a job; None means the key was already seen."""
         with self.db:
+            self.db.execute("DELETE FROM jobs WHERE key=? AND json_extract(data,'$.status')='skipped'", (key,))
             cur = self.db.execute("INSERT OR IGNORE INTO jobs(key, data) VALUES(?, '{}')", (key,))
             if not cur.rowcount:
                 return None

@@ -5,8 +5,9 @@ import shutil
 import asyncio
 import time
 from html import unescape
+from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import aiohttp
 from telethon.tl.types import MessageEntityTextUrl, MessageEntityUrl
@@ -17,8 +18,7 @@ from sanitizer import URL_RE
 log = logging.getLogger(__name__)
 PASTE_HOSTS = frozenset({"justpaste.it", "jpst.it"})
 VIDEO_EXT = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
-IMG_RE = re.compile(
-    r'(?:<img[^>]+src|property="og:image"[^>]+content)="(https://[^"]+\.(?:jpe?g|png)[^"]*)"', re.I)
+AGENT = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36"}
 
 
 def host(url: str) -> str:
@@ -79,27 +79,81 @@ async def resolve_via_bot(client, bot: str, url: str, timeout: int) -> str | Non
     return None
 
 
-async def fetch_preview(url: str) -> tuple[str | None, list[str]]:
-    """Return (mega_link, image_urls) found on an allow-listed preview page."""
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as s:
+class ArticleParser(HTMLParser):
+    """Text and images inside the element marked articleContent."""
+
+    BLOCKS = {"p", "div", "li", "tr", "br", "h1", "h2", "h3", "h4", "blockquote"}
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.container, self.depth, self.skip = "", 0, 0
+        self.text: list[str] = []
+        self.images: list[str] = []
+        self.meta: dict[str, str] = {}
+
+    def handle_starttag(self, tag: str, attrs: list) -> None:
+        a = {k: v or "" for k, v in attrs}
+        if tag == "meta" and a.get("property", "").startswith("og:"):
+            self.meta[a["property"]] = a.get("content", "")
+        if not self.depth:
+            if "articlecontent" in f"{a.get('id', '')} {a.get('class', '')}".lower():
+                self.container, self.depth = tag, 1
+            return
+        self.depth += tag == self.container
+        self.skip += tag in ("script", "style")
+        if tag in self.BLOCKS:
+            self.text.append("\n")
+        if tag == "img":
+            src = a.get("data-original") or a.get("data-src") or a.get("src", "")
+            if src and not src.startswith("data:"):
+                self.images.append(src)
+
+    def handle_endtag(self, tag: str) -> None:
+        if not self.depth:
+            return
+        self.skip -= tag in ("script", "style")
+        self.depth -= tag == self.container
+        if tag in self.BLOCKS:
+            self.text.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if self.depth and not self.skip:
+            self.text.append(data)
+
+
+def parse_article(page: str, url: str) -> tuple[list[str], str]:
+    """Return (image_urls, caption); falls back to the page's og: tags."""
+    parser = ArticleParser()
+    parser.feed(page)
+    lines = (line.strip() for line in "".join(parser.text).splitlines())
+    caption = "\n".join(line for line in lines if line) or parser.meta.get("og:description", "")
+    images = parser.images or [u for u in [parser.meta.get("og:image")] if u]
+    return list(dict.fromkeys(urljoin(url, i) for i in images)), caption
+
+
+async def fetch_preview(url: str) -> tuple[str | None, list[str], str]:
+    """Open the preview link and return (mega_link, image_urls, caption)."""
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30), headers=AGENT) as s:
         async with s.get(url) as r:
             r.raise_for_status()
-            page = unescape(await r.text())
-    mega = next((u for u in find_urls(page) if is_mega(u)), None)
-    return mega, list(dict.fromkeys(IMG_RE.findall(page)))
+            page = await r.text()
+    mega = next((u for u in find_urls(unescape(page)) if is_mega(u)), None)
+    return (mega, *parse_article(page, url))
 
 
 async def download_images(urls: list[str], folder: Path, limit: int = 10) -> list[str]:
-    """Save preview page images to the job folder."""
+    """Save up to `limit` preview page images to the job folder."""
     paths: list[str] = []
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as s:
-        for i, url in enumerate(urls[:limit]):
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60), headers=AGENT) as s:
+        for i, url in enumerate(urls):
+            if len(paths) >= limit:
+                break
             try:
                 async with s.get(url) as r:
                     r.raise_for_status()
-                    if (r.content_length or 0) > 10_000_000:
+                    if not r.content_type.startswith("image/") or (r.content_length or 0) > 10_000_000:
                         continue
-                    path = folder / f"web_{i}{'.png' if '.png' in url.lower() else '.jpg'}"
+                    path = folder / f"web_{i}{'.png' if r.content_type == 'image/png' else '.jpg'}"
                     path.write_bytes(await r.read())
                     paths.append(str(path))
             except aiohttp.ClientError as e:

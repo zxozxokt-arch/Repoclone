@@ -21,7 +21,7 @@ from config import Settings
 from media_probe import ensure_streamable
 from models import Job, NeedsInput
 from router import classify, download_images, fetch_preview, is_mega, mega_download, message_urls, resolve_via_bot
-from sanitizer import clean_text, post_txt
+from sanitizer import clean_text
 from storage import Storage
 
 log = logging.getLogger(__name__)
@@ -81,16 +81,13 @@ class UserWorker:
             self._ingest(list(event.messages))
 
     def _ingest(self, messages: list) -> bool:
-        """Queue a source post."""
+        """Queue a source post. Only its links are used."""
         source = messages[0].chat_id
-        raw = next((m.raw_text for m in messages if m.raw_text), "")
         preview, dest = classify(message_urls(messages), self.cfg.preview_hosts)
-        words = json.loads(self.store.get_text("footer", "[]"))
-        text = clean_text(raw, self.cfg.footer_patterns + [re.escape(x) for x in words])
-        job = Job(source, [m.id for m in messages], text, preview, dest, bool(dest and is_mega(dest)))
-        key = dest or preview or (hashlib.sha256(text.encode()).hexdigest() if text
-                                  else f"{source}:{messages[0].id}")
-        if not self.store.add(key, job):
+        if not (preview or dest):
+            return False
+        job = Job(source, [m.id for m in messages], "", preview, dest, bool(dest and is_mega(dest)))
+        if not self.store.add(dest or preview, job):
             log.info("Duplicate post ignored")
             return False
         return True
@@ -137,19 +134,19 @@ class UserWorker:
         """Collect links and photos, then ask for approval."""
         folder = self.cfg.data_dir / str(job.post_number)
         folder.mkdir(parents=True, exist_ok=True)
-        if not job.photos:
-            for m in await self.client.get_messages(job.source_chat, ids=job.source_msg_ids):
-                if m and m.photo:
-                    job.photos.append(await m.download_media(file=str(folder / f"photo_{m.id}.jpg")))
-        if job.preview_url:
-            try:
-                mega, images = await fetch_preview(job.preview_url)
-                if mega and not job.is_mega_link:
-                    job.resolved_url, job.is_mega_link = mega, True
-                if not job.photos:
-                    job.photos = await download_images(images, folder)
-            except Exception as e:
-                log.warning("Preview page unavailable: %s", e)
+        if "preview" not in job.done:  # caption and photos come from the preview page only
+            if not job.preview_url:
+                raise NeedsInput("this post has no preview link. Tap Skip")
+            mega, images, caption = await fetch_preview(job.preview_url)
+            if not (caption or images):
+                raise NeedsInput("the preview page gave no text or photos")
+            words = json.loads(self.store.get_text("footer", "[]"))
+            job.text = clean_text(caption, self.cfg.footer_patterns + [re.escape(x) for x in words])
+            job.photos = await download_images(images, folder)
+            job.selected = []
+            if mega and not job.resolved_url:
+                job.resolved_url, job.is_mega_link = mega, True
+            job.done.append("preview")
         resolver = self.store.get_text("resolver", self.cfg.resolver_bot)
         if job.resolved_url and not job.is_mega_link and resolver:
             found = await resolve_via_bot(self.client, resolver, job.resolved_url,
@@ -184,7 +181,7 @@ class UserWorker:
             raise NeedsInput("add the destination channel in Channels, then tap Retry")
         folder = self.cfg.data_dir / str(job.post_number)
         folder.mkdir(parents=True, exist_ok=True)
-        text = post_txt(job)
+        text = f"{job.text or 'Pending'}\n"
         if megas:
             await self._publish_mega(job, text, folder, megas)
         for target in mains:
@@ -211,6 +208,7 @@ class UserWorker:
         if not ready and not any(p.startswith("video:") for p in job.done):
             raise NeedsInput("all videos were already published")
         photos = job.selected_photos()
+        caption = job.text[:1024]
         as_file = bool(self.store.setting("photos_as_file", int(self.cfg.photos_as_file)))
         for target in targets:
             if f"txt:{target}" not in job.done:
@@ -219,13 +217,14 @@ class UserWorker:
                 await self.client.send_file(target, doc, force_document=True)
                 self._mark(job, f"txt:{target}")
             if photos and f"photos:{target}" not in job.done:
-                await self.client.send_file(target, photos, force_document=as_file)
+                await self.client.send_file(target, photos, caption=caption, parse_mode=None,
+                                            force_document=as_file)
                 self._mark(job, f"photos:{target}")
             for digest, path, info, thumb in ready:
                 if f"video:{digest}:{target}" in job.done:
                     continue
                 await self.client.send_file(
-                    target, str(path), caption=f"Post {job.post_number}", thumb=str(thumb),
+                    target, str(path), caption=caption, parse_mode=None, thumb=str(thumb),
                     force_document=False, supports_streaming=True,
                     attributes=[DocumentAttributeVideo(
                         duration=round(info.duration), w=info.width, h=info.height,
