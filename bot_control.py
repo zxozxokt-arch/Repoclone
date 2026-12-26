@@ -6,7 +6,7 @@ import logging
 from aiogram import Bot, Dispatcher, F
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import (BufferedInputFile, CallbackQuery, FSInputFile, InlineKeyboardButton,
-                           InlineKeyboardMarkup, InputMediaPhoto, LinkPreviewOptions)
+                           InlineKeyboardMarkup, InputMediaPhoto, LinkPreviewOptions, Message)
 
 from config import Settings
 from models import Job
@@ -67,8 +67,12 @@ class BotControl:
         """Set up the bot and restrict it to the admin's private chat."""
         self.cfg, self.store = cfg, store
         self.bot, self.dp = Bot(cfg.bot_token), Dispatcher()
-        self.dp.message.filter(lambda m: m.from_user.id in self.admins(), F.chat.type == "private")
-        self.dp.callback_query.filter(lambda q: q.from_user.id in self.admins())
+        self.dp.message.filter(self._is_admin, F.chat.type == "private")
+        self.dp.callback_query.filter(self._is_admin)
+
+    async def _is_admin(self, event: Message | CallbackQuery) -> bool:
+        """Async, so aiogram runs it on the event loop thread that owns SQLite."""
+        return event.from_user.id in self.admins()
 
     def admins(self) -> set[int]:
         """Owners from .env plus admins added in the bot."""
