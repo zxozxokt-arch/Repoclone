@@ -1,6 +1,7 @@
 """Telethon user session: ingest source posts and publish media."""
 import asyncio
 import hashlib
+import html
 import io
 import json
 import logging
@@ -183,7 +184,7 @@ class UserWorker:
         folder.mkdir(parents=True, exist_ok=True)
         text = f"{job.text or 'Pending'}\n"
         if megas:
-            await self._publish_mega(job, text, folder, megas)
+            await self._publish_mega(job, folder, megas)
         for target in mains:
             if f"main:{target}" not in job.done:
                 await self.control.publish_main(job, text, target)
@@ -192,39 +193,39 @@ class UserWorker:
         shutil.rmtree(folder, ignore_errors=True)
         await self.control.notify(f"Post {job.post_number} published")
 
-    async def _publish_mega(self, job: Job, text: str, folder: Path, targets: list[int]) -> None:
-        """Download, convert and upload to the Mega channels."""
+    async def _publish_mega(self, job: Job, folder: Path, targets: list[int]) -> None:
+        """Upload photos and numbered videos to the Mega channels (no text document)."""
         files = await mega_download(job.resolved_url, folder / "mega")
         if not files:
             raise NeedsInput("no video files in the Mega link")
-        ready = []
-        for f in files:  # prepare everything before sending anything
+        unique: dict[str, Path] = {}
+        for f in files:
             digest = await asyncio.to_thread(sha256, f)
-            if self.store.hash_owner(digest) not in (None, job.post_number):
-                continue
-            if all(f"video:{digest}:{t}" in job.done for t in targets):
-                continue
-            ready.append((digest, *await ensure_streamable(f)))
-        if not ready and not any(p.startswith("video:") for p in job.done):
+            if self.store.hash_owner(digest) in (None, job.post_number):
+                unique.setdefault(digest, f)
+        if not unique:
             raise NeedsInput("all videos were already published")
+        total, ready = len(unique), []
+        for number, (digest, f) in enumerate(unique.items(), 1):  # convert before sending anything
+            if not all(f"video:{digest}:{t}" in job.done for t in targets):
+                ready.append((number, digest, *await ensure_streamable(f)))
+
+        head = f"<b>Post {job.post_number}</b>"
+        full = f"{head}\n{html.escape(job.text[:900])}\n\nTotal files: {total}"
         photos = job.selected_photos()
-        caption = job.text[:1024]
         as_file = bool(self.store.setting("photos_as_file", int(self.cfg.photos_as_file)))
         for target in targets:
-            if f"txt:{target}" not in job.done:
-                doc = io.BytesIO(text.encode())
-                doc.name = f"post_{job.post_number}.txt"
-                await self.client.send_file(target, doc, force_document=True)
-                self._mark(job, f"txt:{target}")
-            if photos and f"photos:{target}" not in job.done:
-                await self.client.send_file(target, photos, caption=caption, parse_mode=None,
+            if photos and f"photos:{target}" not in job.done:  # first item carries the caption
+                await self.client.send_file(target, photos, caption=full, parse_mode="html",
                                             force_document=as_file)
                 self._mark(job, f"photos:{target}")
-            for digest, path, info, thumb in ready:
+            for number, digest, path, info, thumb in ready:
                 if f"video:{digest}:{target}" in job.done:
                     continue
+                count = f"File number :- {number}/{total}"
+                caption = f"{full}\n{count}" if number == 1 and not photos else f"{head}\n{count}"
                 await self.client.send_file(
-                    target, str(path), caption=caption, parse_mode=None, thumb=str(thumb),
+                    target, str(path), caption=caption, parse_mode="html", thumb=str(thumb),
                     force_document=False, supports_streaming=True,
                     attributes=[DocumentAttributeVideo(
                         duration=round(info.duration), w=info.width, h=info.height,
