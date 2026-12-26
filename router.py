@@ -166,4 +166,6 @@ async def mega_download(url: str, dest: Path) -> list[Path]:
     shutil.rmtree(dest, ignore_errors=True)
     dest.mkdir(parents=True)
     await run("mega-get", url, str(dest))
-    return sorted(p for p in dest.rglob("*") if p.suffix.lower() in VIDEO_EXT)
+    found = (p for p in dest.rglob("*") if p.suffix.lower() in VIDEO_EXT)
+    return sorted(found, key=lambda p: [int(x) if x.isdigit() else x.lower()  # 2 before 10
+                                        for x in re.split(r"(\d+)", str(p))])

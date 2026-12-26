@@ -182,8 +182,8 @@ class Manage:
         await show(q, "<b>⚙️ Settings</b>", kb(
             [(f"Approval: {'✅ On' if approval else '⬜ Off'}", f"tog:approval:{1 - approval}")],
             [(f"Photos: {'📄 Original' if as_file else '🖼 Compressed'}", f"tog:photos_as_file:{1 - as_file}")],
-            [("➖", f"cnt:{max(count - 1, 0)}"), (f"Photos per post: {count}", f"cnt:{count}"),
-             ("➕", f"cnt:{min(count + 1, 10)}")],
+            [(f"🖼 Photos per post: {count}", f"cnt:{count}")],
+            [("➖ Less", f"cnt:{max(count - 1, 0)}"), ("➕ More", f"cnt:{min(count + 1, 10)}")],
             [(f"🤖 Resolver: {resolver}", "res:set")] + ([("❌", "res:off")] if resolver != "Off" else []),
             [("🧹 Footer words", "words"), ("👥 Admins", "adm")], BACK))
 
