@@ -7,6 +7,7 @@ import logging
 import re
 import shutil
 import time
+from itertools import groupby
 from pathlib import Path
 
 from aiogram.exceptions import TelegramRetryAfter
@@ -79,7 +80,7 @@ class UserWorker:
         if self._is_source(event.chat_id):
             self._ingest(list(event.messages))
 
-    def _ingest(self, messages: list) -> None:
+    def _ingest(self, messages: list) -> bool:
         """Queue a source post."""
         source = messages[0].chat_id
         raw = next((m.raw_text for m in messages if m.raw_text), "")
@@ -91,6 +92,19 @@ class UserWorker:
                                   else f"{source}:{messages[0].id}")
         if not self.store.add(key, job):
             log.info("Duplicate post ignored")
+            return False
+        return True
+
+    async def fetch_last(self, source: int, count: int) -> tuple[int, int]:
+        """Queue the newest `count` posts that have a link, oldest first. Returns (added, seen)."""
+        await self.client.get_dialogs()
+        messages = [m async for m in self.client.iter_messages(source, limit=count * 15) if not m.action]
+        groups = (sorted(g, key=lambda m: m.id)
+                  for _, g in groupby(messages, key=lambda m: m.grouped_id or m.id))
+        posts = [p for p in groups
+                 if any(classify(message_urls(p), self.cfg.preview_hosts))][:count]
+        added = sum(self._ingest(p) for p in reversed(posts))
+        return added, len(posts) - added
 
     async def run(self) -> None:
         """Process one job at a time with bounded retries."""

@@ -19,6 +19,7 @@ BACK = [("🏠 Menu", "menu")]
 class Add(StatesGroup):
     word = State()
     resolver = State()
+    count = State()
 
 
 def picker(button: KeyboardButton) -> ReplyKeyboardMarkup:
@@ -39,6 +40,11 @@ class Manage:
                     self.store.add_channel(role, chat, str(chat))
             self.store.set_setting("seeded", 1)
         click, message = control.dp.callback_query.register, control.dp.message.register
+        click(self.fetch_menu, F.data == "fetch")
+        click(self.fetch_source, F.data.startswith("fsrc:"))
+        click(self.fetch_run, F.data.startswith("fn:"))
+        click(self.fetch_custom, F.data.startswith("fcustom:"))
+        message(self.on_count, Add.count, F.text)
         click(self.channels, F.data == "ch")
         click(self.role, F.data.startswith("role:"))
         click(self.add, F.data.startswith("add:"))
@@ -58,6 +64,60 @@ class Manage:
         message(self.close, F.text == CANCEL)
         message(self.on_word, Add.word, F.text)
         message(self.on_resolver, Add.resolver, F.text)
+
+    # Fetch old posts
+    async def _ask_count(self, q: CallbackQuery, source: int) -> None:
+        numbers = [(str(n), f"fn:{source}:{n}") for n in (5, 10, 20, 50)]
+        await show(q, "<b>⏮ Fetch old posts</b>\nHow many of the latest posts?",
+                   kb(numbers, [("✏️ Custom number", f"fcustom:{source}")], BACK))
+
+    async def fetch_menu(self, q: CallbackQuery, state: FSMContext) -> None:
+        await q.answer()
+        await state.clear()
+        sources = self.store.channels("source")
+        if len(sources) == 1:
+            await self._ask_count(q, sources[0][0])
+            return
+        rows = [[(title[:40], f"fsrc:{chat}")] for chat, title in sources]
+        await show(q, "Choose a source channel." if rows else "Add a source channel first.",
+                   kb(*rows, [("📡 Channels", "ch")], BACK))
+
+    async def fetch_source(self, q: CallbackQuery) -> None:
+        await q.answer()
+        await self._ask_count(q, int(q.data.split(":")[1]))
+
+    async def fetch_custom(self, q: CallbackQuery, state: FSMContext) -> None:
+        await q.answer()
+        await state.set_state(Add.count)
+        await state.update_data(source=int(q.data.split(":")[1]))
+        await show(q, "Send a number from 1 to 100.", kb([(CANCEL, "menu")]))
+
+    async def fetch_run(self, q: CallbackQuery) -> None:
+        _, source, count = q.data.split(":")
+        await q.answer("Fetching...")
+        await self._fetch(q.message, int(source), int(count))
+
+    async def on_count(self, msg: Message, state: FSMContext) -> None:
+        text = msg.text.strip()
+        if not (text.isdecimal() and 1 <= int(text) <= 100):
+            await msg.answer("Send a number from 1 to 100.", reply_markup=kb([(CANCEL, "menu")]))
+            return
+        source = (await state.get_data())["source"]
+        await state.clear()
+        await self._fetch(msg, source, int(text))
+
+    async def _fetch(self, msg: Message, source: int, count: int) -> None:
+        if not (self.worker.client and self.worker.client.is_connected()):
+            await msg.answer("Connect the user account first.", reply_markup=kb([("👤 Account", "acc")], BACK))
+            return
+        await msg.answer(f"⏳ Reading the last {count} posts...")
+        try:
+            added, seen = await self.worker.fetch_last(source, count)
+        except Exception as e:
+            await msg.answer(f"Fetch failed: {type(e).__name__}", reply_markup=kb(BACK))
+            return
+        await msg.answer(f"✅ Queued: {added}\n↩️ Already seen: {seen}",
+                         reply_markup=kb([("📥 Queue", "q:0")], BACK))
 
     # Channels
     async def channels(self, q: CallbackQuery) -> None:
