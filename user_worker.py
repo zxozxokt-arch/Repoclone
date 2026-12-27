@@ -132,8 +132,9 @@ class UserWorker:
             try:
                 work = self._publish(job) if job.status == "approved" else self._prepare(job)
                 if not await self.live.run(job, work):
-                    job.status, job.error = "skipped", "cancelled by admin"
-                    job.discard_files(self.cfg.data_dir)
+                    if not self.live.stopping:  # Stop keeps the post queued, Cancel drops it
+                        job.status, job.error = "skipped", "cancelled by admin"
+                        job.discard_files(self.cfg.data_dir)
                     with suppress(Exception):
                         await run_command("mega-transfers", "-c", "-a", timeout=30)
             except FloodWaitError as e:

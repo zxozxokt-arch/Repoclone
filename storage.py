@@ -160,3 +160,49 @@ class Storage:
             return json.loads(raw)
         old = self.get_text("resolver", default)
         return [old] if old else []
+
+    def wipe_queue(self) -> list[int]:
+        """Delete this admin's unpublished jobs and return their IDs."""
+        where = f"json_extract(data,'$.status')!='published' AND {MINE}"
+        ids = [r[0] for r in self.db.execute(f"SELECT id FROM jobs WHERE {where}", self._mine())]
+        with self.db:
+            self.db.execute(f"DELETE FROM jobs WHERE {where}", self._mine())
+        return ids
+
+    def wipe_settings(self, keep_number: bool) -> None:
+        """Delete this admin's channels and settings."""
+        number = self.last_number() if keep_number else 0
+        with self.db:
+            for name in PER_OWNER:
+                self.db.execute("DELETE FROM settings WHERE name=?", (self._name(name),))
+        self.set_setting("last_number", number)
+
+    def wipe_all(self, keep_numbers: bool) -> None:
+        """Delete every job, hash and setting."""
+        numbers = {}
+        if keep_numbers:
+            rows = self.db.execute("SELECT DISTINCT json_extract(data,'$.owner') FROM jobs").fetchall()
+            for (owner,) in rows:
+                token = OWNER.set(owner)
+                numbers[owner] = self.last_number()
+                OWNER.reset(token)
+            for name, value in self.db.execute(
+                    "SELECT name, value FROM settings WHERE name LIKE 'last_number:%'"):
+                numbers[int(name.split(":")[1])] = int(value)
+        with self.db:
+            self.db.execute("DELETE FROM jobs")
+            self.db.execute("DELETE FROM hashes")
+            self.db.execute("DELETE FROM settings WHERE name!='seeded'")
+        for owner, number in numbers.items():
+            self.set_setting(f"last_number:{owner}", number)
+
+    def restore(self, path: Path) -> None:
+        """Replace all data with a backup file."""
+        source = sqlite3.connect(path)
+        try:
+            tables = {r[0] for r in source.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if not {"jobs", "hashes", "settings"} <= tables:
+                raise ValueError("not a backup")
+            source.backup(self.db)
+        finally:
+            source.close()

@@ -63,6 +63,7 @@ class Live:
         self.messages: dict[int, int] = {}  # job -> message ID
         self.current: Progress | None = None
         self.task: asyncio.Task | None = None
+        self.stopping = False  # True: stop but keep the post queued
         control.dp.callback_query.register(self.button, F.data.startswith("live:"))
 
     async def _write(self, job: int, owner: int, text: str, markup=None) -> None:
@@ -83,7 +84,7 @@ class Live:
 
     async def run(self, job: Job, work) -> bool:
         """Run a job coroutine while showing progress; False means the admin cancelled it."""
-        self.current = Progress(job)
+        self.current, self.stopping = Progress(job), False
         self.task = asyncio.create_task(work)
         updates = asyncio.create_task(self._updates(self.current))
         try:
@@ -104,7 +105,9 @@ class Live:
         p, self.current, self.task = self.current, None, None
         waiting = job.status in ("new", "approved")
         title = STATUS[job.status]
-        if job.status == "published":
+        if self.stopping and waiting:
+            title = "⏹ Stopped. Tap Resume in Control to continue"
+        elif job.status == "published":
             title = f"✅ Published as Post {job.number}"
         elif waiting and self.store.setting("quota_until", 0) > time.time():
             title = "⏳ Waiting for Mega quota"
@@ -120,6 +123,14 @@ class Live:
         await self._write(job.post_number, job.owner, "\n".join(lines), markup)
         if final:
             self.messages.pop(job.post_number, None)
+
+    def stop(self, owner: int) -> bool:
+        """Stop this admin's running post without removing it from the queue."""
+        if not (self.current and self.task and self.current.owner == owner):
+            return False
+        self.stopping = True
+        self.task.cancel()
+        return True
 
     async def button(self, q: CallbackQuery) -> None:
         _, verb, number = q.data.split(":")
