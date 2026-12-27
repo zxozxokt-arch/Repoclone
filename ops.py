@@ -88,10 +88,11 @@ class Ops:
                 found.add("👤 User account is not connected")
         except Exception:
             found.add("👤 User account is not connected")
-        try:
-            await run("mega-whoami", timeout=60)
-        except Exception:
-            found.add("☁️ Mega is not logged in")
+        if self.store.get_text("mega_mode", "auto") == "account":
+            try:
+                await run("mega-whoami", timeout=60)
+            except Exception:
+                found.add("☁️ Mega is not logged in")
         if shutil.disk_usage(self.cfg.data_dir).free < 5e9:
             found.add("💽 Less than 5 GB of disk space is left")
         for problem in found - self.problems:

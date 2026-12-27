@@ -18,6 +18,7 @@ from user_worker import UserWorker
 log = logging.getLogger(__name__)
 CANCEL = kb([("✖️ Cancel", "menu")])
 HOME = kb([("🏠 Menu", "menu")])
+MODES = {"auto": "Auto", "account": "With account", "anonymous": "Without account"}
 
 
 class Login(StatesGroup):
@@ -64,6 +65,7 @@ class Accounts:
         on_click(self.confirm, F.data.in_({"acc:out", "mega:out"}))
         on_click(self.logout, F.data.in_({"acc:yes", "mega:yes"}))
         on_click(self.mega, F.data == "mega")
+        on_click(self.mega_mode, F.data == "mega:mode")
         on_click(self.mega_login, F.data.in_({"mega:login", "mega:2fa"}))
         on_click(self.key, Login.code, F.data.startswith("k:"))
         on_message(self.on_phone, Login.phone, F.text)
@@ -98,7 +100,8 @@ class Accounts:
                 f"📥 Needs action: <b>{waiting}</b>\n⚙️ Processing: <b>{working}</b>\n"
                 f"✅ Published: <b>{counts.get('published', 0)}</b>")
         return text, kb([(f"📥 Queue ({waiting})", "q:0"), ("🔄 Refresh", "menu")],
-                        [("👤 Account", "acc"), ("☁️ Mega", "mega")], [("📡 Channels", "ch"), ("⚙️ Settings", "set")], [("⏮ Fetch old posts", "fetch"), ("🛠 Control", "ops")])
+                        [("👤 Account", "acc"), ("☁️ Mega", "mega")], [("📡 Channels", "ch"), ("⚙️ Settings", "set")], [("⏮ Fetch old posts", "fetch"), ("🛠 Control", "ops")],
+                        [("🩺 System check", "diag"), ("🧪 Test link", "test")])
 
     async def start(self, msg: Message, state: FSMContext) -> None:
         await self._reset(state)
@@ -212,7 +215,15 @@ class Accounts:
         rows = [[("🚪 Log out", "mega:out")]] if info else [
             [("🔑 Log in", "mega:login"), ("🔐 Log in with 2FA", "mega:2fa")]]
         status = "🟢 Connected" if info else "🔴 Not connected"
-        await show(q, f"<b>☁️ Mega account</b>\n\n{status}", kb(*rows, [("🏠 Menu", "menu")]))
+        await show(q, f"<b>☁️ Mega account</b>\n\n{status}", kb(*rows, [(f"⬇️ Download: {MODES[self.store.get_text('mega_mode', 'auto')]}", "mega:mode")],
+                                  [("🏠 Menu", "menu")]))
+
+    async def mega_mode(self, q: CallbackQuery) -> None:
+        """Cycle the download mode (owners only)."""
+        modes = list(MODES)
+        current = self.store.get_text("mega_mode", "auto")
+        self.store.set_setting("mega_mode", modes[(modes.index(current) + 1) % len(modes)])
+        await self.mega(q)
 
     async def mega_login(self, q: CallbackQuery, state: FSMContext) -> None:
         await q.answer()

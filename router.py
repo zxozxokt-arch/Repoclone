@@ -14,6 +14,7 @@ import aiohttp
 from telethon.tl.types import Chat, MessageEntityTextUrl, MessageEntityUrl
 
 from media_probe import run
+from models import NeedsInput
 from sanitizer import URL_RE
 
 log = logging.getLogger(__name__)
@@ -173,15 +174,37 @@ class QuotaError(Exception):
     """Mega refused the download because the transfer quota is used up."""
 
 
-async def mega_download(url: str, dest: Path) -> list[Path]:
-    """Download with MEGAcmd (run `mega-login` once beforehand)."""
+async def download_command(url: str, dest: Path, mode: str) -> list[str]:
+    """MEGAcmd uses the logged-in account; megatools needs no account."""
+    has_cmd = bool(shutil.which("mega-get"))
+    if mode != "anonymous" and has_cmd:
+        try:
+            await run("mega-whoami", timeout=60)
+            return ["mega-get", url, str(dest)]
+        except RuntimeError:
+            log.info("MEGAcmd is not logged in")
+    if mode == "account":
+        raise NeedsInput("account mode needs MEGAcmd and a login. Open the Mega menu")
+    tail = ["--no-progress", "--path", str(dest), url]
+    if shutil.which("megatools"):
+        return ["megatools", "dl", *tail]
+    if shutil.which("megadl"):
+        return ["megadl", *tail]
+    if mode == "auto" and has_cmd:
+        return ["mega-get", url, str(dest)]
+    raise NeedsInput("no downloader for account-free mode. Run: apt install megatools")
+
+
+async def mega_download(url: str, dest: Path, mode: str = "auto") -> list[Path]:
+    """Download a Mega link; mode is auto, account or anonymous."""
     shutil.rmtree(dest, ignore_errors=True)
     dest.mkdir(parents=True)
+    command = await download_command(url, dest, mode)
     try:
-        await run("mega-get", url, str(dest), timeout=3600)
+        await run(*command, timeout=3600)
     except Exception as e:
         # MEGAcmd may wait silently when over quota, so a timeout counts as quota too.
-        if isinstance(e, asyncio.TimeoutError) or "quota" in str(e).lower():
+        if isinstance(e, asyncio.TimeoutError) or "quota" in str(e).lower() or " 509" in str(e):
             with suppress(Exception):
                 await run("mega-transfers", "-c", "-a", timeout=30)
             raise QuotaError from e
