@@ -8,6 +8,7 @@ import logging
 import re
 import shutil
 import time
+from contextlib import suppress
 from itertools import groupby
 from pathlib import Path
 
@@ -19,7 +20,9 @@ from telethon.tl.types import DocumentAttributeVideo
 
 from bot_control import BotControl
 from config import Settings
+from live import Live
 from media_probe import ensure_streamable
+from media_probe import run as run_command
 from models import OWNER, Job, NeedsInput
 from router import QuotaError, classify, download_images, fetch_preview, is_mega, mega_download, message_urls, resolve_via_bot
 from sanitizer import clean_text
@@ -41,6 +44,8 @@ class UserWorker:
         self.client: TelegramClient | None = None
         self.session_file = cfg.data_dir / "session.txt"
         self.progress = ""  # shown on the Control screen
+        self.bypass_lock = asyncio.Lock()  # replies must not get mixed up
+        self.live = Live(control)
 
     async def start(self) -> None:
         """Connect with a saved session, or ask the admin to log in."""
@@ -125,7 +130,12 @@ class UserWorker:
                 self.store.save(job)
                 continue
             try:
-                await (self._publish(job) if job.status == "approved" else self._prepare(job))
+                work = self._publish(job) if job.status == "approved" else self._prepare(job)
+                if not await self.live.run(job, work):
+                    job.status, job.error = "skipped", "cancelled by admin"
+                    job.discard_files(self.cfg.data_dir)
+                    with suppress(Exception):
+                        await run_command("mega-transfers", "-c", "-a", timeout=30)
             except FloodWaitError as e:
                 job.next_try = time.time() + e.seconds + 5
             except TelegramRetryAfter as e:
@@ -147,6 +157,25 @@ class UserWorker:
                     await self.control.notify(f"Post {job.post_number} failed: {job.error}")
             self.progress = ""
             self.store.save(job)
+            await self.live.finish(job)
+
+    async def bypass(self, url: str) -> str | None:
+        """Try each bypass target in turn until one returns a Mega link."""
+        entries, errors = self.store.resolvers(self.cfg.resolver_bot), 0
+        async with self.bypass_lock:
+            for entry in entries:
+                try:
+                    found = await resolve_via_bot(self.client, entry, url, self.cfg.resolver_timeout)
+                    if found:
+                        return found
+                except FloodWaitError:
+                    raise
+                except Exception as e:
+                    errors += 1
+                    log.warning("Bypass target %s failed: %s", entry, e)
+        if entries and errors == len(entries):
+            raise RuntimeError("no bypass target is reachable")
+        return None
 
     async def _prepare(self, job: Job) -> None:
         """Collect links and photos, then ask for approval."""
@@ -165,28 +194,17 @@ class UserWorker:
             if mega and not job.resolved_url:
                 job.resolved_url, job.is_mega_link = mega, True
             job.done.append("preview")
+            self.live.current.done("✅ Preview read")
         resolvers = self.store.resolvers(self.cfg.resolver_bot)
         if job.resolved_url and not job.is_mega_link and resolvers:
-            found, errors = None, 0
-            for entry in resolvers:  # try each target until one gives a Mega link
-                try:
-                    found = await resolve_via_bot(self.client, entry, job.resolved_url,
-                                                  self.cfg.resolver_timeout)
-                except FloodWaitError:
-                    raise
-                except Exception as e:
-                    errors += 1
-                    log.warning("Bypass target %s failed: %s", entry, e)
-                if found:
-                    break
+            self.live.current.stage = "🔓 Bypassing link..."
+            found = await self.bypass(job.resolved_url)
             if not found:
-                if errors == len(resolvers):
-                    raise RuntimeError("no bypass target is reachable")
                 job.status, job.error = "skipped", "link not bypassed"
                 job.discard_files(self.cfg.data_dir)
-                await self.control.notify(f"Queue #{job.post_number} skipped: link not bypassed")
                 return
             job.resolved_url, job.is_mega_link = found, True
+            self.live.current.done("✅ Bypass")
         if job.resolved_url and self.store.url_seen(job.resolved_url, job.post_number):
             job.status = "skipped"
             job.discard_files(self.cfg.data_dir)
@@ -206,6 +224,8 @@ class UserWorker:
         """Upload callback that records the percentage."""
         def update(current: int, size: int) -> None:
             self.progress = f"{label}: {current * 100 // max(size, 1)}%"
+            if self.live.current:
+                self.live.current.sent = self.live.current.base + current
         return update
 
     def _mark(self, job: Job, part: str, number: int) -> None:
@@ -230,18 +250,24 @@ class UserWorker:
             await self._publish_mega(job, number, folder, megas)
         for target in mains:
             if f"main:{target}" not in job.done:
+                self.live.current.stage = "📢 Posting to Main"
                 await self.control.publish_main(job, text, target, number)
                 self._mark(job, f"main:{target}", number)
         gap = self.store.setting("gap", 0)
         self.store.set_setting("next_slot", int(time.time()) + gap * 60)
         job.status, job.error = "published", None
         shutil.rmtree(folder, ignore_errors=True)
-        await self.control.notify(f"Queue #{job.post_number} published as Post {number}")
 
     async def _publish_mega(self, job: Job, number: int, folder: Path, targets: list[int]) -> None:
         """Upload photos and numbered videos to the Mega channels (no text document)."""
         self.progress = f"Queue #{job.post_number}: downloading"
-        files = await mega_download(job.resolved_url, folder / "mega")
+        mode = self.store.get_text("mega_mode", "auto")
+        live = self.live.current
+        live.folder = folder / "mega"
+        files = await mega_download(job.resolved_url, folder / "mega", mode)
+        live.folder = None
+        live.done(f"✅ Download: {sum(f.stat().st_size for f in files) / 1e6:.0f} MB")
+        live.stage = "🔍 Checking files"
         if not files:
             raise NeedsInput("no video files in the Mega link")
         unique: dict[str, Path] = {}
@@ -255,7 +281,11 @@ class UserWorker:
         self.progress = f"Queue #{job.post_number}: converting"
         for index, (digest, f) in enumerate(unique.items(), 1):  # convert before sending anything
             if not all(f"video:{digest}:{t}" in job.done for t in targets):
+                live.stage = f"🎬 Convert: {index}/{total}"
                 ready.append((index, digest, *await ensure_streamable(f)))
+        live.done(f"✅ Convert: {len(ready)} file(s)")
+        live.upload_started(sum(path.stat().st_size for _, digest, path, *_ in ready
+                                for t in targets if f"video:{digest}:{t}" not in job.done))
 
         head = f"<b>Post {number}</b>"
         full = f"{head}\n{html.escape(job.text[:900])}\n\nTotal files: {total}"
@@ -271,11 +301,14 @@ class UserWorker:
                     continue
                 count = f"File number :- {index}/{total}"
                 caption = f"{full}\n{count}" if index == 1 and not photos else f"{head}\n{count}"
+                live.stage = f"⬆️ Upload: {index}/{total}"
                 await self.client.send_file(
                     target, str(path), progress_callback=self._progress(f"Uploading {index}/{total}"), caption=caption, parse_mode="html", thumb=str(thumb),
                     force_document=False, supports_streaming=True,
                     attributes=[DocumentAttributeVideo(
                         duration=round(info.duration), w=info.width, h=info.height,
                         supports_streaming=True)])
+                live.base += path.stat().st_size
+                live.sent = live.base
                 self.store.add_hash(digest, job.post_number)
                 self._mark(job, f"video:{digest}:{target}", number)
