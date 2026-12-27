@@ -1,23 +1,44 @@
-"""SQLite persistence: queue, deduplication and runtime settings."""
+"""SQLite persistence. Jobs and personal settings are scoped to the current admin (OWNER)."""
 import json
 import sqlite3
 import time
 from pathlib import Path
 
-from models import Job
+from models import OWNER, Job
+
+PER_OWNER = frozenset({
+    "ch_source", "ch_main", "ch_mega", "approval", "photo_count", "photos_as_file", "footer",
+    "resolvers", "resolver", "last_number", "gap", "next_slot", "paused"})
+MINE = "(? IS NULL OR json_extract(data,'$.owner') = ?)"
 
 
 class Storage:
     def __init__(self, path: Path) -> None:
-        """Set up dependencies."""
+        """Open the database and create tables."""
         self.db = sqlite3.connect(path)
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT UNIQUE, data TEXT);
             CREATE TABLE IF NOT EXISTS hashes(hash TEXT PRIMARY KEY, job INTEGER);
             CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY, value TEXT);""")
 
+    def migrate(self, primary: int) -> None:
+        """Give data from the single-admin version to the primary owner (safe to repeat)."""
+        with self.db:
+            self.db.execute(
+                "UPDATE jobs SET data=json_set(data,'$.owner',?), key=? || ':' || key "
+                "WHERE json_extract(data,'$.owner') IS NULL", (primary, primary))
+            self.db.execute("UPDATE hashes SET hash=? || ':' || hash WHERE instr(hash, ':')=0", (primary,))
+            for name in PER_OWNER:
+                self.db.execute("UPDATE OR IGNORE settings SET name=? WHERE name=?",
+                                (f"{name}:{primary}", name))
+
+    def _mine(self) -> tuple[int | None, int | None]:
+        return OWNER.get(), OWNER.get()
+
     def add(self, key: str, job: Job) -> Job | None:
-        """Insert a job; None means the key was already seen."""
+        """Insert a job; None means this admin already has the key."""
+        job.owner = job.owner or OWNER.get() or 0
+        key = f"{job.owner}:{key}"
         with self.db:
             self.db.execute("DELETE FROM jobs WHERE key=? AND json_extract(data,'$.status')='skipped'", (key,))
             cur = self.db.execute("INSERT OR IGNORE INTO jobs(key, data) VALUES(?, '{}')", (key,))
@@ -34,59 +55,77 @@ class Storage:
                             (json.dumps(job.to_dict()), job.post_number))
 
     def get(self, number: int) -> Job | None:
-        """Load a job by post number."""
-        row = self.db.execute("SELECT data FROM jobs WHERE id=?", (number,)).fetchone()
+        """Load a job; another admin's job is invisible."""
+        row = self.db.execute(f"SELECT data FROM jobs WHERE id=? AND {MINE}",
+                              (number, *self._mine())).fetchone()
         return Job(**json.loads(row[0])) if row else None
 
-    def next_due(self, publish: bool = True) -> Job | None:
-        """Oldest job ready to run."""
-        row = self.db.execute(
-            "SELECT data FROM jobs WHERE json_extract(data,'$.status') IN ('new', ?) "
-            "AND json_extract(data,'$.next_try') <= ? ORDER BY id LIMIT 1", ("approved" if publish else "new", time.time())).fetchone()
-        return Job(**json.loads(row[0])) if row else None
+    def next_due(self) -> Job | None:
+        """Oldest runnable job, honouring each owner's pause and post gap."""
+        now = time.time()
+        rows = self.db.execute(
+            "SELECT data FROM jobs WHERE json_extract(data,'$.status') IN ('new','approved') "
+            "AND json_extract(data,'$.next_try') <= ? ORDER BY id", (now,)).fetchall()
+        for row in rows:
+            job = Job(**json.loads(row[0]))
+            if int(self._raw(f"paused:{job.owner}", "0")):
+                continue
+            if job.status == "approved" and now < int(self._raw(f"next_slot:{job.owner}", "0")):
+                continue
+            return job
+        return None
+
+    def counts(self) -> dict[str, int]:
+        """Jobs per status."""
+        return dict(self.db.execute(
+            f"SELECT json_extract(data,'$.status'), COUNT(*) FROM jobs WHERE {MINE} GROUP BY 1",
+            self._mine()))
 
     def open_jobs(self, limit: int, offset: int) -> list[Job]:
         """Posts that are waiting for the admin."""
         rows = self.db.execute(
             "SELECT data FROM jobs WHERE json_extract(data,'$.status') IN "
-            "('awaiting_approval','pending','failed') ORDER BY id LIMIT ? OFFSET ?", (limit, offset))
+            f"('awaiting_approval','pending','failed') AND {MINE} ORDER BY id LIMIT ? OFFSET ?",
+            (*self._mine(), limit, offset))
         return [Job(**json.loads(r[0])) for r in rows]
 
     def url_seen(self, url: str, before: int) -> bool:
-        """True if an earlier job used this link."""
+        """True if an earlier job of this admin used the link."""
         return self.db.execute(
             "SELECT 1 FROM jobs WHERE id<? AND json_extract(data,'$.resolved_url')=? "
-            "AND json_extract(data,'$.status')!='skipped'", (before, url)).fetchone() is not None
-
-    def counts(self) -> dict[str, int]:
-        """Jobs per status."""
-        return dict(self.db.execute(
-            "SELECT json_extract(data,'$.status'), COUNT(*) FROM jobs GROUP BY 1"))
+            f"AND json_extract(data,'$.status')!='skipped' AND {MINE}",
+            (before, url, *self._mine())).fetchone() is not None
 
     def hash_owner(self, digest: str) -> int | None:
-        """Post number that uploaded this file."""
-        row = self.db.execute("SELECT job FROM hashes WHERE hash=?", (digest,)).fetchone()
+        """Job that already uploaded this file for this admin."""
+        row = self.db.execute("SELECT job FROM hashes WHERE hash=?", (f"{OWNER.get()}:{digest}",)).fetchone()
         return row[0] if row else None
 
     def add_hash(self, digest: str, job: int) -> None:
         """Remember an uploaded file."""
         with self.db:
-            self.db.execute("INSERT OR IGNORE INTO hashes VALUES(?, ?)", (digest, job))
+            self.db.execute("INSERT OR IGNORE INTO hashes VALUES(?, ?)", (f"{OWNER.get()}:{digest}", job))
 
-    def setting(self, name: str, default: int) -> int:
-        """Read a runtime setting."""
+    def _raw(self, name: str, default: str = "") -> str:
         row = self.db.execute("SELECT value FROM settings WHERE name=?", (name,)).fetchone()
-        return int(row[0]) if row else default
+        return row[0] if row else default
 
-    def set_setting(self, name: str, value: int) -> None:
-        """Write a runtime setting."""
-        with self.db:
-            self.db.execute("INSERT OR REPLACE INTO settings VALUES(?, ?)", (name, str(value)))
+    def _name(self, name: str) -> str:
+        owner = OWNER.get()
+        return f"{name}:{owner}" if owner and name in PER_OWNER else name
 
     def get_text(self, name: str, default: str = "") -> str:
         """Read a text setting."""
-        row = self.db.execute("SELECT value FROM settings WHERE name=?", (name,)).fetchone()
-        return row[0] if row else default
+        return self._raw(self._name(name), default)
+
+    def setting(self, name: str, default: int) -> int:
+        """Read a number setting."""
+        return int(self._raw(self._name(name), str(default)))
+
+    def set_setting(self, name: str, value: int | str) -> None:
+        """Write a setting."""
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO settings VALUES(?, ?)", (self._name(name), str(value)))
 
     def channels(self, role: str) -> list[tuple[int, str]]:
         """(chat_id, title) pairs for source, main or mega."""
@@ -99,12 +138,19 @@ class Storage:
     def remove_channel(self, role: str, chat: int) -> None:
         self.set_setting(f"ch_{role}", json.dumps([x for x in self.channels(role) if x[0] != chat]))
 
+    def source_owners(self, chat: int) -> list[int]:
+        """Admins who follow this source channel."""
+        rows = self.db.execute("SELECT name, value FROM settings WHERE name LIKE 'ch_source:%'").fetchall()
+        return [int(n.split(":")[1]) for n, v in rows if any(c == chat for c, _ in json.loads(v))]
+
     def last_number(self) -> int:
-        """Last public post number that was used."""
+        """Last public post number this admin used."""
         value = self.get_text("last_number")
         if value:
             return int(value)
-        row = self.db.execute("SELECT MAX(id) FROM jobs WHERE json_extract(data,'$.status')='published'")
+        row = self.db.execute(
+            f"SELECT MAX(id) FROM jobs WHERE json_extract(data,'$.status')='published' AND {MINE}",
+            self._mine())
         return row.fetchone()[0] or 0
 
     def resolvers(self, default: str) -> list[str]:

@@ -9,7 +9,7 @@ from aiogram.types import (BufferedInputFile, CallbackQuery, FSInputFile, Inline
                            InlineKeyboardMarkup, InputMediaPhoto, LinkPreviewOptions, Message)
 
 from config import Settings
-from models import Job
+from models import OWNER, Job
 from sanitizer import post_txt
 from storage import Storage
 
@@ -67,8 +67,18 @@ class BotControl:
         """Set up the bot and restrict it to the admin's private chat."""
         self.cfg, self.store = cfg, store
         self.bot, self.dp = Bot(cfg.bot_token), Dispatcher()
+        self.dp.message.outer_middleware(self._scope)
+        self.dp.callback_query.outer_middleware(self._scope)
         self.dp.message.filter(self._is_admin, F.chat.type == "private")
         self.dp.callback_query.filter(self._is_admin)
+
+    async def _scope(self, handler, event, data):
+        """Scope this update to the sender; shared accounts are for owners only."""
+        OWNER.set(event.from_user.id)
+        button = getattr(event, "data", None) or ""
+        if button.startswith(("acc", "mega", "k:", "ops:backup")) and event.from_user.id not in self.cfg.admin_ids:
+            return await event.answer("Owners only", show_alert=True)
+        return await handler(event, data)
 
     async def _is_admin(self, event: Message | CallbackQuery) -> bool:
         """Async, so aiogram runs it on the event loop thread that owns SQLite."""
@@ -80,7 +90,7 @@ class BotControl:
 
     async def notify(self, text: str) -> None:
         """Alert every admin."""
-        for admin in self.admins():
+        for admin in [OWNER.get()] if OWNER.get() else self.cfg.admin_ids:
             try:
                 await self.bot.send_message(admin, text[:4000], reply_markup=kb(
                     [("📥 Queue", "q:0"), ("🏠 Menu", "menu")]))
@@ -100,17 +110,8 @@ class BotControl:
                                     parse_mode="HTML", link_preview_options=NO_PREVIEW)
 
     async def send_card(self, job: Job) -> None:
-        """Send the approval screen to all admins; at least one must receive it."""
-        delivered, error = 0, None
-        for admin in self.admins():
-            try:
-                await self._card(admin, job)
-                delivered += 1
-            except Exception as e:
-                error = e
-                log.warning("Card not delivered to an admin: %s", e)
-        if not delivered and error:
-            raise error
+        """Send the approval screen to the admin who owns the job."""
+        await self._card(job.owner, job)
 
     async def publish_main(self, job: Job, text: str, target: int, n: int) -> None:
         """Lightweight Main channel post: caption plus post_<n>.txt."""

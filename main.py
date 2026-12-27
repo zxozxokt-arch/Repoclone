@@ -11,6 +11,7 @@ from bot_control import BotControl
 from manage import Manage
 from ops import Ops
 from panel import Panel
+from models import OWNER
 from storage import Storage
 from user_worker import UserWorker
 
@@ -34,6 +35,8 @@ async def main() -> None:
     cfg = config.load()
     cfg.data_dir.mkdir(parents=True, exist_ok=True)
     store = Storage(cfg.data_dir / "queue.db")
+    store.migrate(cfg.admin_ids[0])
+    OWNER.set(cfg.admin_ids[0])  # .env channels are imported for the primary owner
     control = BotControl(cfg, store)
     worker = UserWorker(cfg, store, control)
     Accounts(control, worker)
@@ -42,6 +45,7 @@ async def main() -> None:
     ops = Ops(control, worker)
     await control.bot.set_my_commands([BotCommand(command="start", description="Open dashboard")])
     await worker.start()
+    OWNER.set(None)
     tasks = [asyncio.create_task(worker.run()), asyncio.create_task(ops.monitor()),
              asyncio.create_task(control.dp.start_polling(control.bot))]
     done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)

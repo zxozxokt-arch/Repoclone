@@ -1,8 +1,13 @@
 """Shared job model (see job.schema.json)."""
 import shutil
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
+
+
+# Telegram ID of the admin whose data is being handled; None means everyone.
+OWNER: ContextVar[int | None] = ContextVar("owner", default=None)
 
 
 class NeedsInput(Exception):
@@ -19,6 +24,7 @@ class Job:
     resolved_url: str | None = None
     is_mega_link: bool = False
     post_number: int = 0          # internal queue ID
+    owner: int = 0                # admin who owns this job
     number: int = 0               # public post number, set when first published
     photos: list[str] = field(default_factory=list)
     selected: list[int] = field(default_factory=list)  # 1-based photo indices

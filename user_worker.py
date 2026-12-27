@@ -20,7 +20,7 @@ from telethon.tl.types import DocumentAttributeVideo
 from bot_control import BotControl
 from config import Settings
 from media_probe import ensure_streamable
-from models import Job, NeedsInput
+from models import OWNER, Job, NeedsInput
 from router import QuotaError, classify, download_images, fetch_preview, is_mega, mega_download, message_urls, resolve_via_bot
 from sanitizer import clean_text
 from storage import Storage
@@ -69,18 +69,22 @@ class UserWorker:
             await self.client.disconnect()
             self.client = None
 
-    def _is_source(self, chat: int) -> bool:
-        return any(chat == c for c, _ in self.store.channels("source"))
-
     async def _on_message(self, event: events.NewMessage.Event) -> None:
         """Handle a single post."""
-        if not event.message.grouped_id and self._is_source(event.chat_id):
-            self._ingest([event.message])
+        if not event.message.grouped_id:
+            self._route([event.message])
 
     async def _on_album(self, event: events.Album.Event) -> None:
         """Handle an album post."""
-        if self._is_source(event.chat_id):
-            self._ingest(list(event.messages))
+        self._route(list(event.messages))
+
+    def _route(self, messages: list) -> None:
+        """Queue a copy for every admin who follows this source."""
+        admins = self.control.admins()
+        for owner in self.store.source_owners(messages[0].chat_id):
+            if owner in admins:
+                OWNER.set(owner)
+                self._ingest(messages)
 
     def _ingest(self, messages: list) -> bool:
         """Queue a source post. Only its links are used."""
@@ -108,14 +112,17 @@ class UserWorker:
     async def run(self) -> None:
         """Process one job at a time with bounded retries."""
         while True:
-            ready = self.client and self.client.is_connected()
-            now = time.time()
-            ready = (ready and not self.store.setting("paused", 0)
-                     and now >= self.store.setting("quota_until", 0))
-            slot_open = now >= self.store.setting("next_slot", 0)  # post gap
-            job = self.store.next_due(slot_open) if ready else None
+            OWNER.set(None)
+            ready = (self.client and self.client.is_connected()
+                     and time.time() >= self.store.setting("quota_until", 0))
+            job = self.store.next_due() if ready else None
             if not job:
                 await asyncio.sleep(3)
+                continue
+            OWNER.set(job.owner)  # settings, numbering and alerts belong to this admin
+            if job.owner not in self.control.admins():
+                job.status = "skipped"
+                self.store.save(job)
                 continue
             try:
                 await (self._publish(job) if job.status == "approved" else self._prepare(job))

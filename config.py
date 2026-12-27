@@ -11,7 +11,7 @@ class Settings:
     api_hash: str
     session: str
     bot_token: str
-    admin_ids: frozenset[int]
+    admin_ids: tuple[int, ...]  # owners; the first one is the primary
     source: int
     main: int
     mega: int
@@ -39,7 +39,7 @@ def load() -> Settings:
     return Settings(
         api_id=int(env["API_ID"]), api_hash=env["API_HASH"],
         session=env.get("SESSION_STRING", ""), bot_token=env["BOT_TOKEN"],
-        admin_ids=frozenset(int(x) for x in env["ADMIN_ID"].split(",") if x.strip()),
+        admin_ids=tuple(int(x) for x in env["ADMIN_ID"].split(",") if x.strip()),
         source=_chat("SOURCE_CHANNEL"), main=_chat("MAIN_CHANNEL"), mega=_chat("MEGA_CHANNEL"),
         approval=env.get("APPROVAL", "true").lower() == "true",
         photo_count=int(env.get("PHOTO_COUNT", "2")),
