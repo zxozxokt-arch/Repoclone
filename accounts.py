@@ -98,7 +98,7 @@ class Accounts:
                 f"📥 Needs action: <b>{waiting}</b>\n⚙️ Processing: <b>{working}</b>\n"
                 f"✅ Published: <b>{counts.get('published', 0)}</b>")
         return text, kb([(f"📥 Queue ({waiting})", "q:0"), ("🔄 Refresh", "menu")],
-                        [("👤 Account", "acc"), ("☁️ Mega", "mega")], [("📡 Channels", "ch"), ("⚙️ Settings", "set")], [("⏮ Fetch old posts", "fetch")])
+                        [("👤 Account", "acc"), ("☁️ Mega", "mega")], [("📡 Channels", "ch"), ("⚙️ Settings", "set")], [("⏮ Fetch old posts", "fetch"), ("🛠 Control", "ops")])
 
     async def start(self, msg: Message, state: FSMContext) -> None:
         await self._reset(state)

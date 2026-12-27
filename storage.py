@@ -38,11 +38,11 @@ class Storage:
         row = self.db.execute("SELECT data FROM jobs WHERE id=?", (number,)).fetchone()
         return Job(**json.loads(row[0])) if row else None
 
-    def next_due(self) -> Job | None:
+    def next_due(self, publish: bool = True) -> Job | None:
         """Oldest job ready to run."""
         row = self.db.execute(
-            "SELECT data FROM jobs WHERE json_extract(data,'$.status') IN ('new','approved') "
-            "AND json_extract(data,'$.next_try') <= ? ORDER BY id LIMIT 1", (time.time(),)).fetchone()
+            "SELECT data FROM jobs WHERE json_extract(data,'$.status') IN ('new', ?) "
+            "AND json_extract(data,'$.next_try') <= ? ORDER BY id LIMIT 1", ("approved" if publish else "new", time.time())).fetchone()
         return Job(**json.loads(row[0])) if row else None
 
     def open_jobs(self, limit: int, offset: int) -> list[Job]:

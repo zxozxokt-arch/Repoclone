@@ -21,7 +21,7 @@ from bot_control import BotControl
 from config import Settings
 from media_probe import ensure_streamable
 from models import Job, NeedsInput
-from router import classify, download_images, fetch_preview, is_mega, mega_download, message_urls, resolve_via_bot
+from router import QuotaError, classify, download_images, fetch_preview, is_mega, mega_download, message_urls, resolve_via_bot
 from sanitizer import clean_text
 from storage import Storage
 
@@ -40,6 +40,7 @@ class UserWorker:
         self.cfg, self.store, self.control = cfg, store, control
         self.client: TelegramClient | None = None
         self.session_file = cfg.data_dir / "session.txt"
+        self.progress = ""  # shown on the Control screen
 
     async def start(self) -> None:
         """Connect with a saved session, or ask the admin to log in."""
@@ -108,7 +109,11 @@ class UserWorker:
         """Process one job at a time with bounded retries."""
         while True:
             ready = self.client and self.client.is_connected()
-            job = self.store.next_due() if ready else None
+            now = time.time()
+            ready = (ready and not self.store.setting("paused", 0)
+                     and now >= self.store.setting("quota_until", 0))
+            slot_open = now >= self.store.setting("next_slot", 0)  # post gap
+            job = self.store.next_due(slot_open) if ready else None
             if not job:
                 await asyncio.sleep(3)
                 continue
@@ -118,6 +123,9 @@ class UserWorker:
                 job.next_try = time.time() + e.seconds + 5
             except TelegramRetryAfter as e:
                 job.next_try = time.time() + e.retry_after + 5
+            except QuotaError:
+                self.store.set_setting("quota_until", int(time.time()) + 3600)
+                await self.control.notify("⏳ Mega transfer quota reached. Waiting 1 hour.")
             except NeedsInput as e:
                 job.status, job.error = "pending", str(e)
                 await self.control.notify(f"Post {job.post_number} Pending: {e}")
@@ -130,6 +138,7 @@ class UserWorker:
                     job.status = "failed"
                     job.discard_files(self.cfg.data_dir)
                     await self.control.notify(f"Post {job.post_number} failed: {job.error}")
+            self.progress = ""
             self.store.save(job)
 
     async def _prepare(self, job: Job) -> None:
@@ -186,6 +195,12 @@ class UserWorker:
         else:
             job.approved, job.status = True, "approved"
 
+    def _progress(self, label: str):
+        """Upload callback that records the percentage."""
+        def update(current: int, size: int) -> None:
+            self.progress = f"{label}: {current * 100 // max(size, 1)}%"
+        return update
+
     def _mark(self, job: Job, part: str, number: int) -> None:
         """Record a sent part; the post number is used up once something is sent."""
         job.done.append(part)
@@ -210,12 +225,15 @@ class UserWorker:
             if f"main:{target}" not in job.done:
                 await self.control.publish_main(job, text, target, number)
                 self._mark(job, f"main:{target}", number)
+        gap = self.store.setting("gap", 0)
+        self.store.set_setting("next_slot", int(time.time()) + gap * 60)
         job.status, job.error = "published", None
         shutil.rmtree(folder, ignore_errors=True)
         await self.control.notify(f"Queue #{job.post_number} published as Post {number}")
 
     async def _publish_mega(self, job: Job, number: int, folder: Path, targets: list[int]) -> None:
         """Upload photos and numbered videos to the Mega channels (no text document)."""
+        self.progress = f"Queue #{job.post_number}: downloading"
         files = await mega_download(job.resolved_url, folder / "mega")
         if not files:
             raise NeedsInput("no video files in the Mega link")
@@ -227,6 +245,7 @@ class UserWorker:
         if not unique:
             raise NeedsInput("all videos were already published")
         total, ready = len(unique), []
+        self.progress = f"Queue #{job.post_number}: converting"
         for index, (digest, f) in enumerate(unique.items(), 1):  # convert before sending anything
             if not all(f"video:{digest}:{t}" in job.done for t in targets):
                 ready.append((index, digest, *await ensure_streamable(f)))
@@ -246,7 +265,7 @@ class UserWorker:
                 count = f"File number :- {index}/{total}"
                 caption = f"{full}\n{count}" if index == 1 and not photos else f"{head}\n{count}"
                 await self.client.send_file(
-                    target, str(path), caption=caption, parse_mode="html", thumb=str(thumb),
+                    target, str(path), progress_callback=self._progress(f"Uploading {index}/{total}"), caption=caption, parse_mode="html", thumb=str(thumb),
                     force_document=False, supports_streaming=True,
                     attributes=[DocumentAttributeVideo(
                         duration=round(info.duration), w=info.width, h=info.height,

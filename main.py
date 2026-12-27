@@ -9,6 +9,7 @@ import config
 from accounts import Accounts
 from bot_control import BotControl
 from manage import Manage
+from ops import Ops
 from panel import Panel
 from storage import Storage
 from user_worker import UserWorker
@@ -38,9 +39,10 @@ async def main() -> None:
     Accounts(control, worker)
     Panel(control)
     Manage(control, worker)
+    ops = Ops(control, worker)
     await control.bot.set_my_commands([BotCommand(command="start", description="Open dashboard")])
     await worker.start()
-    tasks = [asyncio.create_task(worker.run()),
+    tasks = [asyncio.create_task(worker.run()), asyncio.create_task(ops.monitor()),
              asyncio.create_task(control.dp.start_polling(control.bot))]
     done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     for task in pending:

@@ -32,7 +32,7 @@ async def run(*args: str, timeout: int = 7200) -> bytes:
             await proc.wait()
         raise
     if proc.returncode:
-        raise RuntimeError(f"{args[0]} failed: {err.decode(errors='replace')[-300:]}")
+        raise RuntimeError(f"{args[0]} failed: {(out[-300:] + err[-300:]).decode(errors='replace')}")
     return out
 
 

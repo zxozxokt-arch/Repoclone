@@ -4,6 +4,7 @@ import re
 import shutil
 import asyncio
 import time
+from contextlib import suppress
 from html import unescape
 from html.parser import HTMLParser
 from pathlib import Path
@@ -168,11 +169,23 @@ async def download_images(urls: list[str], folder: Path, limit: int = 10) -> lis
     return paths
 
 
+class QuotaError(Exception):
+    """Mega refused the download because the transfer quota is used up."""
+
+
 async def mega_download(url: str, dest: Path) -> list[Path]:
     """Download with MEGAcmd (run `mega-login` once beforehand)."""
     shutil.rmtree(dest, ignore_errors=True)
     dest.mkdir(parents=True)
-    await run("mega-get", url, str(dest))
+    try:
+        await run("mega-get", url, str(dest), timeout=3600)
+    except Exception as e:
+        # MEGAcmd may wait silently when over quota, so a timeout counts as quota too.
+        if isinstance(e, asyncio.TimeoutError) or "quota" in str(e).lower():
+            with suppress(Exception):
+                await run("mega-transfers", "-c", "-a", timeout=30)
+            raise QuotaError from e
+        raise
     found = (p for p in dest.rglob("*") if p.suffix.lower() in VIDEO_EXT)
     return sorted(found, key=lambda p: [int(x) if x.isdigit() else x.lower()  # 2 before 10
                                         for x in re.split(r"(\d+)", str(p))])
