@@ -84,6 +84,8 @@ class Manage:
             await self._ask_count(q, sources[0][0])
             return
         rows = [[(title[:40], f"fsrc:{chat}")] for chat, title in sources]
+        if len(sources) > 1:
+            rows.insert(0, [("📚 All channels", "fsrc:0")])  # 0 = every source
         await show(q, "Choose a source channel." if rows else "Add a source channel first.",
                    kb(*rows, [("📡 Channels", "ch")], BACK))
 
@@ -115,12 +117,22 @@ class Manage:
         if not (self.worker.client and self.worker.client.is_connected()):
             await msg.answer("Connect the user account first.", reply_markup=kb([("👤 Account", "acc")], BACK))
             return
-        await msg.answer(f"⏳ Reading the last {count} posts...")
-        try:
-            added, published, seen = await self.worker.fetch_last(source, count)
-        except Exception as e:
-            await msg.answer(f"Fetch failed: {type(e).__name__}", reply_markup=kb(BACK))
+        chosen = [c for c in self.store.channels("source") if source in (0, c[0])]
+        if not chosen:
+            await msg.answer("That source channel was removed.", reply_markup=kb(BACK))
             return
+        await msg.answer(f"⏳ Reading the last {count} posts from {len(chosen)} channel(s)...")
+        added, published, seen, failed = 0, [], 0, []
+        for chat, title in chosen:
+            try:
+                new, old, waiting = await self.worker.fetch_last(chat, count)
+            except Exception as e:  # one bad channel must not stop the others
+                failed.append(f"⚠️ {title[:30]}: {type(e).__name__}")
+                continue
+            added, seen, published = added + new, seen + waiting, published + old
+        published = list(dict.fromkeys(published))
+        if failed:
+            await msg.answer("\n".join(failed))
         self.seen[msg.chat.id] = (source, count, published)
         again = [(f"♻️ Post again ({len(published)})", "again:ask")] if published else []
         await msg.answer(f"✅ Queued: {added}\n📤 Already published: {len(published)}\n↩️ Already waiting: {seen}",
@@ -197,6 +209,13 @@ class Manage:
             note = ("\n⚠️ Make the bot an admin of this channel." if role == "main"
                     else "\n⚠️ The user account cannot see this channel. Join it first.")
         await msg.answer(f"✅ Channel added{note}", reply_markup=ReplyKeyboardRemove())
+        if role == "source":
+            await msg.answer(
+                "New posts from it will be taken automatically.\nAlso take its old posts?",
+                reply_markup=kb([(f"Last {n}", f"fn:{chat}:{n}") for n in (5, 10, 20)],
+                                [("✏️ Custom number", f"fcustom:{chat}")],
+                                [("🆕 Only new posts", "ch")], BACK))
+            return
         await msg.answer("Continue:", reply_markup=kb([("📡 Channels", "ch")], BACK))
 
     # Settings
