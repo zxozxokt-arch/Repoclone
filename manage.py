@@ -33,6 +33,7 @@ class Manage:
         """Register the screens and import channels from .env once."""
         self.control, self.worker = control, worker
         self.cfg, self.store = control.cfg, control.store
+        self.seen: dict[int, tuple] = {}  # admin -> (source, count, published job IDs)
         if not self.store.setting("seeded", 0):
             for role, chat in (("source", self.cfg.source),
                                ("main", self.store.setting("main", self.cfg.main)),
@@ -47,6 +48,7 @@ class Manage:
         click(self.fetch_custom, F.data.startswith("fcustom:"))
         message(self.on_count, Add.count, F.text)
         click(self.channels, F.data == "ch")
+        click(self.again, F.data.startswith("again:"))
         click(self.role, F.data.startswith("role:"))
         click(self.add, F.data.startswith("add:"))
         click(self.remove, F.data.startswith("del:"))
@@ -115,12 +117,33 @@ class Manage:
             return
         await msg.answer(f"⏳ Reading the last {count} posts...")
         try:
-            added, seen = await self.worker.fetch_last(source, count)
+            added, published, seen = await self.worker.fetch_last(source, count)
         except Exception as e:
             await msg.answer(f"Fetch failed: {type(e).__name__}", reply_markup=kb(BACK))
             return
-        await msg.answer(f"✅ Queued: {added}\n↩️ Already seen: {seen}",
-                         reply_markup=kb([("📥 Queue", "q:0")], BACK))
+        self.seen[msg.chat.id] = (source, count, published)
+        again = [(f"♻️ Post again ({len(published)})", "again:ask")] if published else []
+        await msg.answer(f"✅ Queued: {added}\n📤 Already published: {len(published)}\n↩️ Already waiting: {seen}",
+                         reply_markup=kb(again, [("📥 Queue", "q:0")], BACK))
+
+    async def again(self, q: CallbackQuery) -> None:
+        """Queue already published posts again, after a confirmation."""
+        data = self.seen.get(q.from_user.id)
+        if not data or not data[2]:
+            await q.answer("Expired. Fetch again")
+            return
+        source, count, ids = data
+        await q.answer()
+        if q.data == "again:ask":
+            jobs = [j for j in map(self.store.get, ids) if j]
+            names = ", ".join(str(j.number or j.post_number) for j in jobs[:30])
+            await show(q, f"<b>Queue {len(jobs)} published post(s) again?</b>\nPost: {names}\n\n"
+                          "Each one still waits for your approval.",
+                       kb([("✖️ No", "menu")], [("✅ Yes, queue them", "again:yes")]))
+            return
+        del self.seen[q.from_user.id]
+        self.store.clear_history(ids)
+        await self._fetch(q.message, source, count)
 
     # Channels
     async def channels(self, q: CallbackQuery) -> None:

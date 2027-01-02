@@ -48,7 +48,11 @@ def job_view(job: Job, status: str | None = None) -> tuple[str, InlineKeyboardMa
     if job.error:
         text += f"\n⚠️ {html.escape(job.error)}"
     rows: list[list[tuple[str, str]]] = []
-    if status == "awaiting_approval":
+    if status == "awaiting_approval" and job.repeat_of:
+        text = f"♻️ <b>REPEAT: already published as Post {job.repeat_of}</b>\n\n{text}"
+        rows.append([(f"♻️ Repost as #{job.repeat_of}", f"a:reold:{n}")])
+        rows.append([("♻️ Repost with new number", f"a:renew:{n}")])
+    elif status == "awaiting_approval":
         first = [("✅ Approve", f"a:approve:{n}")]
         if job.is_mega_link:
             first.append(("☁️ Mega only", f"a:mega:{n}"))

@@ -12,6 +12,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, FSInputFile, Message
 
 from bot_control import BotControl, kb, show
+from history import HistoryMenu
 from media_probe import run
 from user_worker import UserWorker
 
@@ -32,6 +33,7 @@ class Ops:
         self.control, self.worker = control, worker
         self.cfg, self.store = control.cfg, control.store
         self.problems: set[str] = set()
+        HistoryMenu(control)
         click, message = control.dp.callback_query.register, control.dp.message.register
         click(self.screen, F.data == "ops")
         click(self.action, F.data.startswith("ops:"))
@@ -101,7 +103,8 @@ class Ops:
         await q.answer()
         await state.clear()
         owner = q.from_user.id in self.cfg.admin_ids
-        rows = [[(SCOPES["queue"], "dz:ask:queue")], [(SCOPES["settings"], "dz:ask:settings")]]
+        rows = [[(SCOPES["queue"], "dz:ask:queue")], [(SCOPES["settings"], "dz:ask:settings")],
+                [("🗂 Clear history", "hist")]]
         if owner:
             rows += [[(SCOPES["full"], "dz:ask:full")], [("♻️ Restore backup", "dz:restore")]]
         await show(q, "<b>⚠️ Danger Zone</b>\nNothing is deleted until you type RESET.", kb(*rows, BACK))

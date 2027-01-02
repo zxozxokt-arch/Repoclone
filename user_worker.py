@@ -103,7 +103,7 @@ class UserWorker:
             return False
         return True
 
-    async def fetch_last(self, source: int, count: int) -> tuple[int, int]:
+    async def fetch_last(self, source: int, count: int) -> tuple[int, list[int], int]:
         """Queue the newest `count` posts that have a link, oldest first. Returns (added, seen)."""
         await self.client.get_dialogs()
         messages = [m async for m in self.client.iter_messages(source, limit=count * 15) if not m.action]
@@ -111,8 +111,16 @@ class UserWorker:
                   for _, g in groupby(messages, key=lambda m: m.grouped_id or m.id))
         posts = [p for p in groups
                  if any(classify(message_urls(p), self.cfg.preview_hosts))][:count]
-        added = sum(self._ingest(p) for p in reversed(posts))
-        return added, len(posts) - added
+        added, published = 0, []
+        for post in reversed(posts):
+            if self._ingest(post):
+                added += 1
+                continue
+            preview, dest = classify(message_urls(post), self.cfg.preview_hosts)
+            old = self.store.find(dest or preview)
+            if old and old.status == "published":
+                published.append(old.post_number)
+        return added, published, len(posts) - added - len(published)
 
     async def run(self) -> None:
         """Process one job at a time with bounded retries."""
@@ -215,7 +223,7 @@ class UserWorker:
             raise NeedsInput(f"no link. Open the post and tap Set link")
         if not job.selected:
             job.selected = list(range(1, min(self.store.setting("photo_count", self.cfg.photo_count), len(job.photos)) + 1))
-        if self.store.setting("approval", int(self.cfg.approval)) and not job.approved:
+        if (job.repeat_of or self.store.setting("approval", int(self.cfg.approval))) and not job.approved:
             await self.control.send_card(job)
             job.status = "awaiting_approval"
         else:

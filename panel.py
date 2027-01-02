@@ -69,7 +69,22 @@ class Panel:
             await state.update_data(number=job.post_number)
             await show(q, f"🔗 Send the link for post {number}", kb([(CANCEL, "menu")]))
             return
-        if verb in ("approve", "mega"):
+        if verb in ("reold", "renew"):  # the first tap only asks
+            await q.answer()
+            await show(q, f"⚠️ Post {job.repeat_of} was already published. Post it again?",
+                       kb([("✖️ No", f"j:{number}")], [("✅ Yes, post again", f"a:{verb}yes:{number}")]))
+            return
+        if verb in ("reoldyes", "renewyes"):
+            if job.status != "awaiting_approval" or not job.repeat_of:
+                await q.answer("Not ready")
+                return
+            job.number = job.repeat_of if verb == "reoldyes" else 0
+            job.approved, job.route = True, "all"
+            job.retry()
+        elif verb in ("approve", "mega"):
+            if job.repeat_of:
+                await q.answer("Use the Repost buttons")
+                return
             if job.status != "awaiting_approval":
                 await q.answer("Not ready for approval")
                 return

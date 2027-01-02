@@ -24,6 +24,8 @@ class Job:
     resolved_url: str | None = None
     is_mega_link: bool = False
     post_number: int = 0          # internal queue ID
+    repeat_of: int = 0            # post number it was published as before
+    cleared: bool = False         # history cleared: may be queued again as a repeat
     owner: int = 0                # admin who owns this job
     number: int = 0               # public post number, set when first published
     photos: list[str] = field(default_factory=list)

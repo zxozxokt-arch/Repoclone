@@ -40,7 +40,11 @@ class Storage:
         job.owner = job.owner or OWNER.get() or 0
         key = f"{job.owner}:{key}"
         with self.db:
-            self.db.execute("DELETE FROM jobs WHERE key=? AND json_extract(data,'$.status')='skipped'", (key,))
+            row = self.db.execute("SELECT data FROM jobs WHERE key=?", (key,)).fetchone()
+            old = Job(**json.loads(row[0])) if row else None
+            if old and (old.status == "skipped" or old.cleared):
+                job.repeat_of = (old.number or old.post_number) if old.cleared else old.repeat_of
+                self.db.execute("DELETE FROM jobs WHERE key=?", (key,))
             cur = self.db.execute("INSERT OR IGNORE INTO jobs(key, data) VALUES(?, '{}')", (key,))
             if not cur.rowcount:
                 return None
@@ -93,7 +97,7 @@ class Storage:
         """True if an earlier job of this admin used the link."""
         return self.db.execute(
             "SELECT 1 FROM jobs WHERE id<? AND json_extract(data,'$.resolved_url')=? "
-            f"AND json_extract(data,'$.status')!='skipped' AND {MINE}",
+            f"AND json_extract(data,'$.status')!='skipped' AND COALESCE(json_extract(data,'$.cleared'),0)=0 AND {MINE}",
             (before, url, *self._mine())).fetchone() is not None
 
     def hash_owner(self, digest: str) -> int | None:
@@ -166,6 +170,11 @@ class Storage:
         where = f"json_extract(data,'$.status')!='published' AND {MINE}"
         ids = [r[0] for r in self.db.execute(f"SELECT id FROM jobs WHERE {where}", self._mine())]
         with self.db:
+            # a waiting repeat goes back to "cleared history", so it stays flagged
+            self.db.execute(
+                "UPDATE jobs SET data=json_set(data,'$.status','published','$.cleared',json('true'),"
+                "'$.number',json_extract(data,'$.repeat_of')) "
+                f"WHERE json_extract(data,'$.repeat_of')>0 AND {where}", self._mine())
             self.db.execute(f"DELETE FROM jobs WHERE {where}", self._mine())
         return ids
 
@@ -206,3 +215,31 @@ class Storage:
             source.backup(self.db)
         finally:
             source.close()
+
+    def find(self, key: str) -> Job | None:
+        """This admin's job for a link."""
+        row = self.db.execute("SELECT data FROM jobs WHERE key=?", (f"{OWNER.get()}:{key}",)).fetchone()
+        return Job(**json.loads(row[0])) if row else None
+
+    def published(self, limit: int = -1, number: int | None = None) -> list[Job]:
+        """Newest published jobs still in history."""
+        rows = self.db.execute(
+            "SELECT data FROM jobs WHERE json_extract(data,'$.status')='published' "
+            "AND COALESCE(json_extract(data,'$.cleared'),0)=0 AND "
+            "(? IS NULL OR COALESCE(NULLIF(json_extract(data,'$.number'),0), id)=?) "
+            f"AND {MINE} ORDER BY id DESC LIMIT ?", (number, number, *self._mine(), limit))
+        return [Job(**json.loads(r[0])) for r in rows]
+
+    def clear_history(self, ids: list[int]) -> int:
+        """Forget files and links of published jobs; they stay flagged as repeats."""
+        self.set_setting("last_number", self.last_number())
+        count = 0
+        for job_id in ids:
+            job = self.get(job_id)
+            if job and job.status == "published" and not job.cleared:
+                job.cleared = True
+                self.save(job)
+                with self.db:
+                    self.db.execute("DELETE FROM hashes WHERE job=?", (job_id,))
+                count += 1
+        return count
